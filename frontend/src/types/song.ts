@@ -35,4 +35,8 @@ export interface Song {
   coverSrc: string
   /** Album/collection name shown as a card on the Home page (e.g. "Bathroom", "Qwali"). */
   library: string
+  /** YouTube Music video ID (for YT Music tracks) */
+  videoId?: string
+  /** Source of the track: 'local' or 'youtube' */
+  source?: 'local' | 'youtube'
 }

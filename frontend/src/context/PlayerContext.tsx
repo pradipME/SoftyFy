@@ -18,6 +18,7 @@ import {
 import { buildAudioCandidates, pickAudioSource, preferKnownGood } from '../lib/audioSources'
 import { haptic } from '../lib/haptics'
 import { isSlowConnection, logApp } from '../lib/mediaDebug'
+import { getStreamUrl } from '../services/ytMusicApi'
 import {
   loadPreferences,
   loadResumePositions,
@@ -121,6 +122,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [selectionEpoch, setSelectionEpoch] = useState(0)
 
   const lastTimeUpdateRef = useRef(0)
+  const resolvingStreamRef = useRef<string | null>(null)
 
   const onTimeUpdate = useCallback((time: number) => {
     const now = performance.now()
@@ -336,22 +338,33 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const playSong = useCallback((song: Song, queue: Song[]) => {
     const current = currentSongOf(stateRef.current)
-    if (current?.id === song.id) {
+    // Same already-resolved song: just resume/toggle via PLAY.
+    if (current?.id === song.id && current.audioSrc) {
       dispatch({ type: 'PLAY' })
-    } else {
-      const startIndex = queue.findIndex((s) => s.id === song.id)
-      if (startIndex < 0) return
-      // Look up saved resume position for this song.
-      let startAt: number | undefined
-      const saved = resumePositionsRef.current[song.id]
-      if (saved) {
-        const isFresh = Date.now() - saved.updatedAt < RESUME_MAX_AGE_MS
-        if (isFresh && saved.time > RESUME_MIN_TIME && saved.duration > RESUME_MIN_DURATION) {
-          startAt = saved.time
-        }
-      }
-      dispatch({ type: 'PLAY_SONG', queue, startIndex, startAt })
+      setSelectionEpoch((epoch) => epoch + 1)
+      return
     }
+    // Same unresolved song already loading: avoid restarting resolution.
+    if (current?.id === song.id && !current.audioSrc && stateRef.current.status === 'loading') {
+      setSelectionEpoch((epoch) => epoch + 1)
+      return
+    }
+
+    const startIndex = queue.findIndex((s) => s.id === song.id)
+    if (startIndex < 0) return
+
+    // Look up saved resume position for this song.
+    let startAt: number | undefined
+    const saved = resumePositionsRef.current[song.id]
+    if (saved) {
+      const isFresh = Date.now() - saved.updatedAt < RESUME_MAX_AGE_MS
+      if (isFresh && saved.time > RESUME_MIN_TIME && saved.duration > RESUME_MIN_DURATION) {
+        startAt = saved.time
+      }
+    }
+    // Select the song immediately so UI shows loading on the clicked song.
+    // Unresolved YouTube tracks are resolved by the play-effect below.
+    dispatch({ type: 'PLAY_SONG', queue, startIndex, startAt })
     setSelectionEpoch((epoch) => epoch + 1)
   }, [])
 
@@ -420,6 +433,40 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (song === null) {
       clearSource()
       dispatch({ type: 'SET_QUALITY', quality: null })
+      return
+    }
+    if (playIntent !== null && !song.audioSrc && song.source === 'youtube' && song.videoId) {
+      // Resolve on-demand (covers direct selection and next/prev/auto-advance into an unresolved YT item).
+      if (resolvingStreamRef.current !== song.id) {
+        resolvingStreamRef.current = song.id
+        void (async () => {
+          try {
+            const streamUrl = await getStreamUrl(song.videoId!)
+            if (resolvingStreamRef.current !== song.id) return
+            const currentNow = currentSongOf(stateRef.current)
+            if (currentNow?.id !== song.id) return
+
+            const patchedQueue = queue.map((item) =>
+              item.id === song.id ? { ...item, audioSrc: streamUrl, audioSrcLQ: streamUrl } : item,
+            )
+            const startIndex = playOrder[position] ?? queue.findIndex((item) => item.id === song.id)
+            if (startIndex < 0) {
+              dispatch({ type: 'PLAY_FAILED' })
+              return
+            }
+            dispatch({ type: 'PLAY_SONG', queue: patchedQueue, startIndex })
+          } catch (error) {
+            if (resolvingStreamRef.current !== song.id) return
+            const currentNow = currentSongOf(stateRef.current)
+            if (currentNow?.id !== song.id) return
+            console.error('[Player] Failed to resolve YouTube stream URL', error)
+            dispatch({ type: 'PLAY_FAILED' })
+          } finally {
+            if (resolvingStreamRef.current === song.id) resolvingStreamRef.current = null
+          }
+        })()
+      }
+      dispatch({ type: 'SET_STATUS', status: 'loading' })
       return
     }
     lastSongChangeRef.current = Date.now()

@@ -15,7 +15,7 @@ export function BottomNav({ onNavigate }: { onNavigate?: () => void }) {
           className={({ isActive }) => `sonic-mobile-link${isActive ? ' is-active' : ''}`}
         >
           {({ isActive }) => <>
-            {isActive && <motion.span className="metro-nav-indicator" layoutId="metro-nav-indicator" transition={{ type: 'spring', stiffness: 420, damping: 34 }} />}
+            {isActive && <span className="metro-nav-indicator" aria-hidden="true" />}
             <motion.span className="metro-nav-icon" animate={{ y: isActive ? -1 : 0, scale: isActive ? 1.06 : 1 }} transition={{ type: 'spring', stiffness: 500, damping: 28 }}><Icon /></motion.span>
             <span>{label}</span>{isActive && <span className="sr-only">Current page</span>}
           </>}

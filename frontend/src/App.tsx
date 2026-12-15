@@ -10,6 +10,12 @@ import { PlayerProvider } from './context/PlayerContext'
 import { HomePage } from './pages/Home'
 import { LibraryPage } from './pages/Library'
 import { SearchPage } from './pages/Search'
+import { YTMusicHomePage } from './pages/ytmusic/YTMusicHomePage'
+import { ArtistPage } from './pages/ytmusic/ArtistPage'
+import { AlbumPage } from './pages/ytmusic/AlbumPage'
+import { PlaylistPage } from './pages/ytmusic/PlaylistPage'
+import { ChartsPage } from './pages/ytmusic/ChartsPage'
+import { BrowsePage } from './pages/ytmusic/BrowsePage'
 
 function LaunchToHome() {
   const location = useLocation()
@@ -41,6 +47,14 @@ export default function App() {
               <Route index element={<HomePage />} />
               <Route path="search" element={<SearchPage />} />
               <Route path="library" element={<LibraryPage />} />
+              {/* YouTube Music Routes */}
+              <Route path="ytmusic" element={<YTMusicHomePage />} />
+              <Route path="ytmusic/artist/:browseId" element={<ArtistPage />} />
+              <Route path="ytmusic/album/:browseId" element={<AlbumPage />} />
+              <Route path="ytmusic/playlist/:browseId" element={<PlaylistPage />} />
+              <Route path="ytmusic/charts" element={<ChartsPage />} />
+              <Route path="ytmusic/browse" element={<BrowsePage />} />
+              <Route path="ytmusic/browse/:params" element={<BrowsePage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
           </Routes>

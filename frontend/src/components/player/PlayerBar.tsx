@@ -12,7 +12,7 @@ import {
   SkipBackIcon,
   SkipForwardIcon,
 } from '../ui/icons'
-import { ProgressBar } from './ProgressBar'
+
 
 type PlayerBarSource = 'desktop' | 'mobile'
 
@@ -56,7 +56,6 @@ export function PlayerBar({ onOpenSheet }: PlayerBarProps) {
               <span className="relative"><RepeatIcon />{repeat === 'one' && <span className="absolute -right-1 -top-1 rounded-full bg-accent px-1 text-[8px] font-bold text-black">1</span>}</span>
             </ControlButton>
           </div>
-          <div className="sonic-player-progress"><ProgressBar /></div>
         </div>
 
         <div className="sonic-player-tools">

@@ -7,7 +7,6 @@ import { useBackInterception } from '../../hooks/useBackInterception'
 import { CoverBackground } from '../ambient/CoverBackground'
 import { Cover } from '../song/Cover'
 import {
-  ChevronDownIcon,
   HeartIcon,
   LoaderIcon,
   MoreIcon,
@@ -22,6 +21,7 @@ import {
   VolumeIcon,
   VolumeMuteIcon,
 } from '../ui/icons'
+
 import { ProgressBar } from './ProgressBar'
 import { QualityNote } from './QualityNote'
 import { QualitySetting } from './QualitySetting'
@@ -124,7 +124,6 @@ export function NowPlayingSheet({ open, onClose, artworkLayoutId }: NowPlayingSh
             <div className="sonic-now-playing-inner">
               <div className="metro-now-top-heading">
                 <div className="metro-now-label"><span>Now Playing</span><small>{currentSong.library} Mix</small></div>
-                <button type="button" className="sonic-now-close" onClick={onClose} aria-label="Collapse now playing"><ChevronDownIcon /></button>
               </div>
               <motion.div
                 className="sonic-now-art-column"
@@ -161,7 +160,6 @@ export function NowPlayingSheet({ open, onClose, artworkLayoutId }: NowPlayingSh
               >
                 <div className="sonic-now-heading">
                   <span>SoftyFy · Now playing</span>
-                  <button type="button" className="sonic-now-close" onClick={onClose} aria-label="Collapse now playing"><ChevronDownIcon /></button>
                 </div>
 
                 <div className="metro-now-song-row">
@@ -187,8 +185,8 @@ export function NowPlayingSheet({ open, onClose, artworkLayoutId }: NowPlayingSh
                   </div>
                 </div>
                 {currentQuality && <div className="mt-2 metro-quality-note"><QualityNote quality={currentQuality} /></div>}
-
                 <div className="sonic-player-progress"><ProgressBar /></div>
+
                 <div className="sonic-now-transport">
                   <ControlButton label={shuffle ? 'Turn shuffle off' : 'Turn shuffle on'} active={shuffle} onClick={toggleShuffle}><ShuffleIcon /></ControlButton>
                   <ControlButton label="Previous track" onClick={playPrevious}><SkipBackIcon /></ControlButton>
@@ -207,8 +205,8 @@ export function NowPlayingSheet({ open, onClose, artworkLayoutId }: NowPlayingSh
                 </div>
 
                 <div className="metro-now-tools">
-                  <button type="button" onClick={() => setQueueOpen((value) => !value)} aria-label="Toggle queue" aria-pressed={queueOpen}><QueueIcon /></button>
-                  <button type="button" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'} aria-pressed={muted}>{muted ? <VolumeMuteIcon /> : <VolumeIcon />}</button>
+                  <button type="button" onClick={() => setQueueOpen((value) => !value)} aria-label="Toggle queue" aria-pressed={queueOpen} className={queueOpen ? 'is-active' : ''}><QueueIcon /></button>
+                  <button type="button" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'} aria-pressed={muted} className={muted ? 'is-active' : ''}>{muted ? <VolumeMuteIcon /> : <VolumeIcon />}</button>
                   <button type="button" onClick={toggleShuffle} aria-label={shuffle ? 'Turn shuffle off' : 'Turn shuffle on'} aria-pressed={shuffle} className={shuffle ? 'is-active' : ''}><ShuffleIcon /></button>
                   <button type="button" onClick={cycleRepeat} aria-label={repeat === 'off' ? 'Turn repeat on' : repeat === 'all' ? 'Repeat all, switch to repeat one' : 'Turn repeat off'} aria-pressed={repeat !== 'off'} className={repeat !== 'off' ? 'is-active' : ''}><RepeatIcon /></button>
                   <button type="button" className="metro-more-button" onClick={() => setMoreOpen(true)} aria-label="More playback options" aria-expanded={moreOpen}><MoreIcon /></button>
@@ -239,15 +237,11 @@ export function NowPlayingSheet({ open, onClose, artworkLayoutId }: NowPlayingSh
                 >
                   <div className="metro-playback-sheet-handle" />
                   <div className="metro-playback-sheet-track"><Cover src={currentSong.coverSrc} alt="" width={160} /><span><strong>{currentSong.title}</strong><small>{currentSong.artist}</small></span></div>
+                  <div className="metro-playback-sheet-quality"><QualitySetting /></div>
                   <div className="metro-sheet-volume">
                     <button type="button" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'}>{muted ? <VolumeMuteIcon /> : <VolumeIcon />}</button>
                     <input aria-label="Volume" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} onChange={(event) => { const nextVolume = Number(event.target.value); if (muted && nextVolume > 0) toggleMute(); setVolume(nextVolume) }} />
                   </div>
-                  <div className="metro-playback-sheet-actions">
-                    <button type="button" onClick={() => { setQueueOpen(true); setMoreOpen(false) }}><QueueIcon /><span>Queue</span></button>
-                    <button type="button" onClick={() => { void shareSong(); setMoreOpen(false) }}><ShareIcon /><span>Share</span></button>
-                  </div>
-                  <div className="metro-playback-sheet-quality"><QualitySetting /></div>
                 </motion.section>
               </motion.div>
             )}

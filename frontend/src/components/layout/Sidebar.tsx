@@ -1,5 +1,4 @@
 import { NavLink } from 'react-router-dom'
-import { LIBRARIES, SONGS, SONGS_BY_LIBRARY } from '../../data/songs'
 import { Music2Icon } from '../ui/icons'
 import { NAV_ITEMS } from './navItems'
 
@@ -30,30 +29,9 @@ export function Sidebar() {
         ))}
       </nav>
 
-      <p className="sonic-side-label">Your collections</p>
-      <nav className="sonic-collection-nav" aria-label="Collections">
-        {LIBRARIES.slice(0, 5).map((name) => {
-          const songs = SONGS_BY_LIBRARY[name] ?? []
-          return (
-            <NavLink
-              key={name}
-              to={`/library?album=${encodeURIComponent(name)}`}
-              className="sonic-collection-link"
-            >
-              {songs[0]?.coverSrc ? (
-                <img src={songs[0].coverSrc} alt="" className="sonic-collection-art" loading="lazy" />
-              ) : (
-                <span className="sonic-collection-art grid place-items-center bg-elevated"><Music2Icon className="h-4 w-4" /></span>
-              )}
-              <span>{name}</span>
-            </NavLink>
-          )
-        })}
-      </nav>
-
       <div className="sonic-side-footer">
-        <strong>{SONGS.length} tracks in rotation</strong>
-        <span><i className="sonic-online-dot" />Your library, ready when you are</span>
+        <strong>SoftyFy</strong>
+        <span><i className="sonic-online-dot" />Stream what you love</span>
       </div>
     </aside>
   )
