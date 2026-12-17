@@ -621,6 +621,17 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
         endHandledRef.current = false
         audio.src = preferred
         audio.load()
+      } else if (shouldPlay && audio.error !== null) {
+        // A refreshed signed stream can resolve to the same URL. If the media
+        // element is still holding its previous error, explicitly reload that
+        // URL before replaying it instead of calling play() on the failed load.
+        clearStallTimer()
+        clearRecoveryTimer()
+        retryCountRef.current = 0
+        recoveringRef.current = false
+        endHandledRef.current = false
+        audio.src = preferred
+        audio.load()
       } else if (shouldPlay) {
         // Explicit user play intent on the SAME URL (manual Retry after a
         // PLAY_FAILED, or replaying a paused song): grant one fresh bounded

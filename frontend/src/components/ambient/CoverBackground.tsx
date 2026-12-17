@@ -22,7 +22,7 @@ export function CoverBackground() {
   if (!src) return null
 
   return (
-    <div aria-hidden className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+    <div aria-hidden className="softyfy-cover-background pointer-events-none fixed inset-0 z-0 overflow-hidden">
       <AnimatePresence initial={false}>
         <CoverLayer key={currentSong.id} src={src} />
       </AnimatePresence>
@@ -53,7 +53,7 @@ function CoverLayer({ src }: { src: string }) {
         loading="eager"
         decoding="async"
         onLoad={() => setLoaded(true)}
-        className="h-full w-full scale-110 object-cover blur-[50px] opacity-40"
+        className="softyfy-cover-background-image h-full w-full scale-110 object-cover blur-[50px] opacity-40"
       />
     </motion.div>
   )

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getCharts, getStreamUrl, mapYTSongsToSongs } from '../../services/ytMusicApi'
+import { getCharts, getStreamVariants, mapYTSongsToSongs } from '../../services/ytMusicApi'
 import { usePlayer } from '../../context/PlayerContext'
 import type { Song } from '../../types/song'
 import { SongRow } from '../../components/song/SongRow'
@@ -36,7 +36,7 @@ export function ChartsPage() {
       } catch (err: any) {
         if (!cancelled) {
           console.error('[ChartsPage] Fetch error:', err)
-          setError(err.message || 'Failed to load charts')
+          setError('Could not load charts. Try again in a moment.')
         }
       } finally {
         if (!cancelled) {
@@ -57,8 +57,8 @@ export function ChartsPage() {
     const playQueue = await Promise.all(songs.map(async (song) => {
       if (song.audioSrc || !song.videoId) return song
       try {
-        const streamUrl = await getStreamUrl(song.videoId)
-        return { ...song, audioSrc: streamUrl }
+        const streams = await getStreamVariants(song.videoId)
+        return { ...song, audioSrc: streams.high, audioSrcLQ: streams.low }
       } catch (e) {
         console.error(`Failed to get stream for ${song.videoId}`, e)
         return song
@@ -71,7 +71,7 @@ export function ChartsPage() {
     return (
       <div className="sonic-page">
         <header className="mb-8">
-          <p className="sonic-eyebrow">YouTube Music</p>
+          <p className="sonic-eyebrow">Explore</p>
           <h1 className="sonic-page-title mt-3">Charts</h1>
         </header>
         <div className="animate-pulse space-y-8">
@@ -94,13 +94,13 @@ export function ChartsPage() {
     return (
       <div className="sonic-page">
         <header className="mb-8">
-          <p className="sonic-eyebrow">YouTube Music</p>
+          <p className="sonic-eyebrow">Explore</p>
           <h1 className="sonic-page-title mt-3">Charts</h1>
         </header>
         <div className="sonic-empty" role="alert">
           <div>
             <strong>Unable to load charts</strong>
-            <p>{error || 'Charts not available'}</p>
+            <p>{error ? 'Could not load charts. Try again in a moment.' : 'Charts not available'}</p>
           </div>
         </div>
       </div>
@@ -110,7 +110,7 @@ export function ChartsPage() {
   return (
     <div className="sonic-page">
       <header className="mb-8">
-        <p className="sonic-eyebrow">YouTube Music</p>
+        <p className="sonic-eyebrow">Explore</p>
         <h1 className="sonic-page-title mt-3">Charts</h1>
         <p className="sonic-page-intro mt-2">Top songs, artists, and trending music in India</p>
       </header>
@@ -144,7 +144,7 @@ export function ChartsPage() {
               <span>Time</span>
             </div>
             {charts.topSongs.map((song, index) => (
-              <SongRow key={song.id} song={song} queue={charts.topSongs} index={index} showSourceBadge={true} />
+              <SongRow key={song.id} song={song} queue={charts.topSongs} index={index} />
             ))}
           </div>
         </section>
@@ -179,7 +179,7 @@ export function ChartsPage() {
               <span>Time</span>
             </div>
             {charts.trending.map((song, index) => (
-              <SongRow key={song.id} song={song} queue={charts.trending} index={index} showSourceBadge={true} />
+              <SongRow key={song.id} song={song} queue={charts.trending} index={index} />
             ))}
           </div>
         </section>
@@ -214,7 +214,7 @@ export function ChartsPage() {
               <span>Time</span>
             </div>
             {charts.viral.map((song, index) => (
-              <SongRow key={song.id} song={song} queue={charts.viral} index={index} showSourceBadge={true} />
+              <SongRow key={song.id} song={song} queue={charts.viral} index={index} />
             ))}
           </div>
         </section>
@@ -237,7 +237,7 @@ export function ChartsPage() {
               <div
                 key={artist.browseId}
                 className="group block cursor-pointer"
-                onClick={() => window.location.href = `/ytmusic/artist/${artist.browseId}`}
+                onClick={() => window.location.href = `/discover/artist/${artist.browseId}`}
               >
                 <div className="relative aspect-square mb-3 rounded-full overflow-hidden">
                   {artist.thumbnails[0]?.url && (

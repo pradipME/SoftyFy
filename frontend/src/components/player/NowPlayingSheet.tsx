@@ -6,6 +6,7 @@ import { useLikedSong } from '../../hooks/useLikedSong'
 import { useBackInterception } from '../../hooks/useBackInterception'
 import { CoverBackground } from '../ambient/CoverBackground'
 import { Cover } from '../song/Cover'
+import { RoomLiveIndicator } from '../listening/RoomLiveIndicator'
 import {
   HeartIcon,
   LoaderIcon,
@@ -43,10 +44,10 @@ const songInfoVariants: Variants = {
 /** Expanded cinematic transport with artwork and stream settings. */
 export function NowPlayingSheet({ open, onClose, artworkLayoutId }: NowPlayingSheetProps) {
   const {
-    currentSong, status, shuffle, repeat, currentQuality, upcomingSongs, muted, volume,
+    currentSong, status, playbackIntent, shuffle, repeat, currentQuality, upcomingSongs, muted, volume,
     togglePlay, next, previous, toggleShuffle, cycleRepeat, toggleMute, setVolume,
   } = usePlayer()
-  const { liked, toggleLiked } = useLikedSong(currentSong?.id)
+  const { liked, toggleLiked } = useLikedSong(currentSong?.id, currentSong ?? undefined)
   const [queueOpen, setQueueOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [trackDirection, setTrackDirection] = useState(1)
@@ -90,8 +91,8 @@ export function NowPlayingSheet({ open, onClose, artworkLayoutId }: NowPlayingSh
 
   if (!currentSong) return null
 
-  const isPlaying = status === 'playing'
-  const isLoading = status === 'loading'
+  const isPlaying = playbackIntent
+  const isLoading = status === 'loading' && playbackIntent
 
   return (
     <AnimatePresence>
@@ -114,16 +115,19 @@ export function NowPlayingSheet({ open, onClose, artworkLayoutId }: NowPlayingSh
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
-            transition={{ type: 'spring', stiffness: 330, damping: 34, mass: 0.9 }}
+            transition={{ type: 'spring', stiffness: 270, damping: 32, mass: 0.82 }}
             drag={reduced ? false : 'y'}
             dragConstraints={{ top: 0, bottom: 0 }}
-            dragElastic={{ top: 0.05, bottom: 0.72 }}
+            dragElastic={{ top: 0.02, bottom: 0.24 }}
+            dragMomentum={false}
+            dragTransition={{ bounceStiffness: 300, bounceDamping: 34 }}
             onDragEnd={onDragEnd}
             onClick={(event) => event.stopPropagation()}
           >
             <div className="sonic-now-playing-inner">
               <div className="metro-now-top-heading">
                 <div className="metro-now-label"><span>Now Playing</span><small>{currentSong.library} Mix</small></div>
+                <RoomLiveIndicator variant="player" />
               </div>
               <motion.div
                 className="sonic-now-art-column"
@@ -160,6 +164,7 @@ export function NowPlayingSheet({ open, onClose, artworkLayoutId }: NowPlayingSh
               >
                 <div className="sonic-now-heading">
                   <span>SoftyFy · Now playing</span>
+                  <RoomLiveIndicator variant="player" />
                 </div>
 
                 <div className="metro-now-song-row">
@@ -181,7 +186,15 @@ export function NowPlayingSheet({ open, onClose, artworkLayoutId }: NowPlayingSh
                   </div>
                   <div className="metro-now-song-actions">
                     <button type="button" onClick={shareSong} aria-label="Share song"><ShareIcon /></button>
-                    <button type="button" onClick={toggleLiked} aria-label={liked ? 'Remove from liked songs' : 'Like song'} aria-pressed={liked} className={liked ? 'is-liked' : ''}><HeartIcon /></button>
+                    <button
+                      type="button"
+                      onClick={toggleLiked}
+                      aria-label={liked ? 'Remove from liked songs' : 'Like song'}
+                      aria-pressed={liked}
+                      className={`metro-now-like-button${liked ? ' is-liked' : ''}`}
+                    >
+                      <HeartIcon />
+                    </button>
                   </div>
                 </div>
                 {currentQuality && <div className="mt-2 metro-quality-note"><QualityNote quality={currentQuality} /></div>}

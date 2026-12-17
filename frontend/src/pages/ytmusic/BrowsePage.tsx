@@ -29,7 +29,7 @@ export function BrowsePage() {
       } catch (err: any) {
         if (!cancelled) {
           console.error('[BrowsePage] Fetch error:', err)
-          setError(err.message || 'Failed to load categories')
+          setError('Could not load categories. Try again in a moment.')
         }
       } finally {
         if (!cancelled) {
@@ -53,7 +53,7 @@ export function BrowsePage() {
       return (
         <div className="sonic-page">
           <header className="mb-8">
-            <p className="sonic-eyebrow">YouTube Music</p>
+            <p className="sonic-eyebrow">Explore</p>
             <h1 className="sonic-page-title mt-3">Browse</h1>
           </header>
           <div className="animate-pulse">
@@ -69,7 +69,7 @@ export function BrowsePage() {
       return (
         <div className="sonic-page">
           <header className="mb-8">
-            <p className="sonic-eyebrow">YouTube Music</p>
+            <p className="sonic-eyebrow">Explore</p>
             <h1 className="sonic-page-title mt-3">Category not found</h1>
           </header>
           <div className="sonic-empty" role="alert">
@@ -86,7 +86,7 @@ export function BrowsePage() {
       <div className="sonic-page">
         <header className="mb-8">
           <Link
-            to="/ytmusic/browse"
+            to="/discover/browse"
             className="inline-flex items-center gap-2 text-sm text-muted hover:text-fg mb-4"
           >
             <span>←</span>
@@ -126,7 +126,7 @@ export function BrowsePage() {
               return (
                 <Link
                   key={playlist.browseId}
-                  to={`/ytmusic/playlist/${playlist.browseId}`}
+                  to={`/discover/playlist/${playlist.browseId}`}
                   className="group block"
                 >
                   <div className="relative aspect-square mb-3 rounded-lg overflow-hidden">
@@ -163,7 +163,7 @@ export function BrowsePage() {
     return (
       <div className="sonic-page">
         <header className="mb-8">
-          <p className="sonic-eyebrow">YouTube Music</p>
+          <p className="sonic-eyebrow">Explore</p>
           <h1 className="sonic-page-title mt-3">Browse</h1>
           <p className="sonic-page-intro mt-2">Explore by mood and genre</p>
         </header>
@@ -180,13 +180,13 @@ export function BrowsePage() {
     return (
       <div className="sonic-page">
         <header className="mb-8">
-          <p className="sonic-eyebrow">YouTube Music</p>
+          <p className="sonic-eyebrow">Explore</p>
           <h1 className="sonic-page-title mt-3">Browse</h1>
         </header>
         <div className="sonic-empty" role="alert">
           <div>
             <strong>Unable to load categories</strong>
-            <p>{error}</p>
+            <p>Could not load categories. Try again in a moment.</p>
           </div>
         </div>
       </div>
@@ -196,7 +196,7 @@ export function BrowsePage() {
   return (
     <div className="sonic-page">
       <header className="mb-8">
-        <p className="sonic-eyebrow">YouTube Music</p>
+        <p className="sonic-eyebrow">Explore</p>
         <h1 className="sonic-page-title mt-3">Browse</h1>
         <p className="sonic-page-intro mt-2">Explore by mood and genre</p>
       </header>
@@ -217,7 +217,7 @@ export function BrowsePage() {
             return (
               <Link
                 key={category.params}
-                to={`/ytmusic/browse/${category.params}`}
+                to={`/discover/browse/${category.params}`}
                 className="group block bg-white/[0.025] border border-white/10 rounded-xl overflow-hidden transition-all hover:border-accent/40 hover:bg-white/[0.05]"
               >
                 <div className="relative aspect-square">

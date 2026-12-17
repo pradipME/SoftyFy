@@ -1,4 +1,4 @@
-import { usePlayer } from '../../context/PlayerContext'
+import { usePlayer, type PlaybackQueueMode } from '../../context/PlayerContext'
 import type { Song } from '../../types/song'
 import { formatPlaybackTime } from '../../lib/format'
 import { PlayIcon } from '../ui/icons'
@@ -9,17 +9,16 @@ interface SongRowProps {
   /** The list this row belongs to — becomes the playback queue. */
   queue: Song[]
   index?: number
-  /** Show source badge (YouTube Music, etc.) */
-  showSourceBadge?: boolean
+  mode?: PlaybackQueueMode
 }
 
-export function SongRow({ song, queue, index, showSourceBadge = false }: SongRowProps) {
+export function SongRow({ song, queue, index, mode = 'sequential' }: SongRowProps) {
   const { currentSong, status, playSong, togglePlay } = usePlayer()
   const isCurrent = currentSong?.id === song.id
   const isPlaying = isCurrent && status === 'playing'
   const isLoading = isCurrent && status === 'loading'
 
-  const handleClick = () => isCurrent ? togglePlay() : playSong(song, queue)
+  const handleClick = () => isCurrent ? togglePlay() : playSong(song, queue, mode)
 
   return (
     <div
@@ -47,13 +46,6 @@ export function SongRow({ song, queue, index, showSourceBadge = false }: SongRow
         <span>{song.artist}</span>
       </span>
       <span className="sonic-track-album">{song.album || song.library}</span>
-      {showSourceBadge && song.source === 'youtube' && (
-        <span className="sonic-track-source" aria-label="YouTube Music">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider rounded bg-accent/20 text-accent border border-accent/30">
-            YT
-          </span>
-        </span>
-      )}
       <span className="sonic-track-duration">{formatDuration(song.durationSec)}</span>
     </div>
   )

@@ -204,7 +204,7 @@ export const ExternalLinkIcon = icon(
   </>,
 )
 
-// YouTube Music specific icons
+// Music service icons
 export const ChartIcon = icon(
   <>
     <path d="M3 3v18h18" />

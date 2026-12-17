@@ -3,6 +3,7 @@ import type { Song } from '../types/song'
 export type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error'
 export type RepeatMode = 'off' | 'all' | 'one'
 export type QualityTier = 'hq' | 'lq'
+export type PlaybackQueueMode = 'sequential' | 'recommendations'
 
 /**
  * The user's "Streaming quality" setting. `auto` measures the network; `high`
@@ -40,7 +41,7 @@ export interface PlayerState {
   shuffle: boolean
   repeat: RepeatMode
   /** One-shot flag that tells the audio layer to start playing the current song. */
-  playIntent: { startAt: number | null } | null
+  playIntent: { startAt: number | null; autoplay?: boolean } | null
   error: string | null
   /** Quality tier of the song the audio layer currently has loaded. */
   currentQuality: ActiveQuality | null
@@ -146,9 +147,12 @@ export function enableShuffle(playOrder: number[], position: number): BuiltOrder
  */
 export function nextPosition(
   state: Pick<PlayerState, 'playOrder' | 'position' | 'repeat'>,
+  manual = false,
 ): number | null {
   if (state.playOrder.length === 0) return null
-  if (state.repeat === 'one') return state.position
+  // Repeat One applies when a track ends on its own. A deliberate Next tap
+  // must skip to the following track instead of replaying the current one.
+  if (state.repeat === 'one' && !manual) return state.position
   const next = state.position + 1
   if (next < state.playOrder.length) return next
   if (state.repeat === 'all') return 0
@@ -186,7 +190,10 @@ export function nextRepeatMode(mode: RepeatMode): RepeatMode {
 }
 
 export type PlayerAction =
-  | { type: 'PLAY_SONG'; queue: Song[]; startIndex: number; startAt?: number | null }
+  | { type: 'PLAY_SONG'; queue: Song[]; startIndex: number; startAt?: number | null; autoplay?: boolean }
+  | { type: 'APPEND_QUEUE'; songs: Song[] }
+  | { type: 'RESET_QUEUE_TO_CURRENT' }
+  | { type: 'REFRESH_STREAM'; songId: string; streamUrl: string; streamUrlLQ?: string; startAt: number | null }
   | { type: 'PLAY' }
   | { type: 'PAUSE' }
   | { type: 'NEXT' }
@@ -206,6 +213,7 @@ export type PlayerAction =
   | { type: 'SET_STATUS'; status: PlaybackStatus }
   | { type: 'PLAY_FAILED' }
   | { type: 'CONSUME_PLAY_INTENT' }
+  | { type: 'SET_PLAY_INTENT_AUTOPLAY'; autoplay: boolean }
   | { type: 'SET_QUALITY'; quality: ActiveQuality | null }
   | { type: 'SET_STREAMING_QUALITY'; quality: StreamingQuality }
 
@@ -228,7 +236,56 @@ export function playerReducer(state: PlayerState, action: PlayerAction): PlayerS
         status: 'loading',
         currentTime: 0,
         duration: 0,
-        playIntent: { startAt: action.startAt ?? null },
+        playIntent: {
+          startAt: action.startAt ?? null,
+          ...(action.autoplay === undefined ? {} : { autoplay: action.autoplay }),
+        },
+        error: null,
+        currentQuality: null,
+      }
+    }
+
+    case 'APPEND_QUEUE': {
+      const existingIds = new Set(state.queue.map((song) => song.id))
+      const additions = action.songs.filter((song) => !existingIds.has(song.id))
+      if (additions.length === 0) return state
+      const firstIndex = state.queue.length
+      const newIndices = additions.map((_, index) => firstIndex + index)
+      const appendedOrder = state.shuffle ? shuffle(newIndices) : newIndices
+      return {
+        ...state,
+        queue: [...state.queue, ...additions],
+        playOrder: [...state.playOrder, ...appendedOrder],
+      }
+    }
+
+    case 'RESET_QUEUE_TO_CURRENT': {
+      const current = currentSongOf(state)
+      if (current === null) return state
+      return {
+        ...state,
+        queue: [current],
+        playOrder: [0],
+        position: 0,
+      }
+    }
+
+    case 'REFRESH_STREAM': {
+      if (currentSongOf(state)?.id !== action.songId) return state
+      return {
+        ...state,
+        queue: state.queue.map((song) =>
+          song.id === action.songId
+            ? { ...song, audioSrc: action.streamUrl, audioSrcLQ: action.streamUrlLQ ?? action.streamUrl }
+            : song,
+        ),
+        status: 'loading',
+        currentTime: action.startAt ?? 0,
+        duration: 0,
+        playIntent: {
+          startAt: action.startAt,
+          ...(state.playIntent?.autoplay === undefined ? {} : { autoplay: state.playIntent.autoplay }),
+        },
         error: null,
         currentQuality: null,
       }
@@ -246,7 +303,7 @@ export function playerReducer(state: PlayerState, action: PlayerAction): PlayerS
 
     case 'NEXT': {
       if (state.playOrder.length === 0) return state
-      const target = nextPosition(state)
+      const target = nextPosition(state, true)
       const wasPlaying = state.status === 'playing' || state.status === 'loading'
       if (target === null) {
         return { ...state, status: 'paused', currentTime: 0, playIntent: null, error: null }
@@ -357,6 +414,11 @@ export function playerReducer(state: PlayerState, action: PlayerAction): PlayerS
     case 'CONSUME_PLAY_INTENT': {
       if (state.playIntent === null) return state
       return { ...state, playIntent: null }
+    }
+
+    case 'SET_PLAY_INTENT_AUTOPLAY': {
+      if (state.playIntent === null) return state
+      return { ...state, playIntent: { ...state.playIntent, autoplay: action.autoplay } }
     }
 
     case 'SET_QUALITY': {

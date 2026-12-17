@@ -201,7 +201,7 @@ export function youtubeToSong(video: YouTubeVideo, audioUrl: string): import('..
     audioSrc: audioUrl,
     audioSrcLQ: audioUrl, // Could fetch lower bitrate variant if needed
     coverSrc: thumbnail,
-    library: 'YouTube Music',
+    library: 'Music',
   }
 }
 

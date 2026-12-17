@@ -77,8 +77,9 @@ export interface QualityChoice {
  */
 export function pickAudioSource(song: Song, preference: StreamingQuality = 'auto'): QualityChoice {
   const lq = song.audioSrcLQ
+  const hasDistinctLowQualitySource = Boolean(lq && lq !== song.audioSrc)
   const decision =
-    lq === undefined
+    !hasDistinctLowQualitySource
       ? { quality: 'hq' as QualityTier, reason: 'no-lq-version' }
       : decideQuality(preference)
   const src = decision.quality === 'lq' ? (lq as string) : song.audioSrc

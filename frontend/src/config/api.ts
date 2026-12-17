@@ -1,6 +1,8 @@
 /**
  * API Configuration for SoftyFy
  * Centralizes all API endpoints and base URLs
+ * Uses VITE_API_BASE env variable for the backend URL (set by Render/nginx proxy)
+ * Falls back to relative URLs for local development
  */
 
 // Development: Flask backend runs on port 5000

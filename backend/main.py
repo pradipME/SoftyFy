@@ -5,6 +5,11 @@ Provides search and streaming via ytmusicapi + yt-dlp
 """
 import os
 import logging
+import re
+import secrets
+import threading
+import time
+from difflib import SequenceMatcher
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from ytmusicapi import YTMusic
@@ -15,10 +20,217 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
-CORS(app)
+
+# Configure CORS with specific headers for ngrok
+CORS(app, resources={r"/*": {"origins": "*"}},
+     allow_headers=["Content-Type", "ngrok-skip-browser-warning"],
+     expose_headers=["Content-Length", "Content-Range", "Accept-Ranges"])
 
 # Initialize YTMusic
 ytmusic = YTMusic()
+
+# Small, short-lived listening rooms. The backend is run as one Flask process,
+# so keeping this state in memory is enough for the two-person MVP.
+ROOMS = {}
+ROOMS_LOCK = threading.RLock()
+ROOM_TTL_SECONDS = 6 * 60 * 60
+ROOM_CAPACITY = 2
+
+
+def _clean_room_code(value):
+    code = str(value or '').strip()
+    return code if re.fullmatch(r'\d{5}', code) else None
+
+
+def _clean_member_id(value):
+    member_id = str(value or '').strip()
+    return member_id if re.fullmatch(r'[A-Za-z0-9_-]{8,80}', member_id) else None
+
+
+def _prune_rooms(now=None):
+    now = now or time.time()
+    for code, room in list(ROOMS.items()):
+        if now - room['lastActivity'] > ROOM_TTL_SECONDS:
+            ROOMS.pop(code, None)
+
+
+def _public_room(room):
+    return {
+        'code': room['code'],
+        'hostId': room['hostId'],
+        'members': list(room['members']),
+        'capacity': ROOM_CAPACITY,
+        'playback': room['playback'],
+        'serverTime': int(time.time() * 1000),
+    }
+
+
+def _room_song(value):
+    if not isinstance(value, dict):
+        return None
+    song_id = str(value.get('id') or '').strip()[:180]
+    title = str(value.get('title') or '').strip()[:300]
+    artist = str(value.get('artist') or '').strip()[:300]
+    if not song_id or not title or not artist:
+        return None
+
+    video_id = str(value.get('videoId') or '').strip()
+    if not re.fullmatch(r'[A-Za-z0-9_-]{6,20}', video_id):
+        video_id = None
+
+    # Never share expiring direct stream URLs between devices. YouTube tracks
+    # are resolved independently by each listener; local app assets are safe.
+    audio_src = str(value.get('audioSrc') or '').strip()
+    if not audio_src.startswith('/') or audio_src.startswith('//'):
+        audio_src = ''
+    cover_src = str(value.get('coverSrc') or '').strip()[:1200]
+    if not (cover_src.startswith('/') or cover_src.startswith('https://') or cover_src.startswith('http://')):
+        cover_src = ''
+
+    duration = value.get('durationSec', 0)
+    try:
+        duration = max(0, min(float(duration), 24 * 60 * 60))
+    except (TypeError, ValueError):
+        duration = 0
+
+    return {
+        'id': song_id,
+        'title': title,
+        'artist': artist,
+        'album': str(value.get('album') or '')[:300],
+        'durationSec': duration,
+        'audioSrc': audio_src,
+        'coverSrc': cover_src,
+        'library': str(value.get('library') or 'Music')[:120],
+        'videoId': video_id,
+        'source': 'youtube' if video_id or value.get('source') == 'youtube' else 'local',
+    }
+
+
+@app.route('/rooms', methods=['POST'])
+def create_listening_room():
+    payload = request.get_json(silent=True) or {}
+    member_id = _clean_member_id(payload.get('memberId'))
+    if not member_id:
+        return jsonify({'error': 'A valid memberId is required'}), 400
+
+    now = time.time()
+    with ROOMS_LOCK:
+        _prune_rooms(now)
+        for _ in range(100):
+            code = str(secrets.randbelow(90000) + 10000)
+            if code not in ROOMS:
+                break
+        else:
+            return jsonify({'error': 'Could not create a room. Try again.'}), 503
+
+        room = {
+            'code': code,
+            'hostId': member_id,
+            'members': [member_id],
+            'playback': None,
+            'lastActivity': now,
+        }
+        ROOMS[code] = room
+        return jsonify({'room': _public_room(room)}), 201
+
+
+@app.route('/rooms/<code>/join', methods=['POST'])
+def join_listening_room(code):
+    code = _clean_room_code(code)
+    payload = request.get_json(silent=True) or {}
+    member_id = _clean_member_id(payload.get('memberId'))
+    if not code or not member_id:
+        return jsonify({'error': 'Enter a valid five-digit room code'}), 400
+
+    now = time.time()
+    with ROOMS_LOCK:
+        _prune_rooms(now)
+        room = ROOMS.get(code)
+        if room is None:
+            return jsonify({'error': 'Room not found. Check the code and try again.'}), 404
+        if member_id not in room['members'] and len(room['members']) >= ROOM_CAPACITY:
+            return jsonify({'error': 'This room already has two listeners.'}), 409
+        if member_id not in room['members']:
+            room['members'].append(member_id)
+        room['lastActivity'] = now
+        return jsonify({'room': _public_room(room)})
+
+
+@app.route('/rooms/<code>', methods=['GET', 'DELETE'])
+def listening_room(code):
+    code = _clean_room_code(code)
+    member_id = _clean_member_id(request.args.get('memberId'))
+    if not code or not member_id:
+        return jsonify({'error': 'A valid room code and memberId are required'}), 400
+
+    now = time.time()
+    with ROOMS_LOCK:
+        _prune_rooms(now)
+        room = ROOMS.get(code)
+        if room is None:
+            return jsonify({'error': 'Room not found. It may have expired.'}), 404
+        if member_id not in room['members']:
+            return jsonify({'error': 'You are not a member of this room.'}), 403
+
+        room['lastActivity'] = now
+        if request.method == 'GET':
+            return jsonify({'room': _public_room(room)})
+
+        if member_id == room['hostId']:
+            ROOMS.pop(code, None)
+        else:
+            room['members'] = [value for value in room['members'] if value != member_id]
+        return jsonify({'ok': True})
+
+
+@app.route('/rooms/<code>/playback', methods=['POST'])
+def update_listening_room_playback(code):
+    code = _clean_room_code(code)
+    payload = request.get_json(silent=True) or {}
+    member_id = _clean_member_id(payload.get('memberId'))
+    snapshot = payload.get('playback') or {}
+    if not code or not member_id or not isinstance(snapshot, dict):
+        return jsonify({'error': 'A valid room, member, and playback state are required'}), 400
+
+    track = _room_song(snapshot.get('track'))
+    if track is None:
+        return jsonify({'error': 'Choose a song before syncing playback'}), 400
+
+    raw_queue = snapshot.get('queue')
+    queue = []
+    if isinstance(raw_queue, list):
+        queue = [song for song in (_room_song(value) for value in raw_queue[:100]) if song]
+    if not any(song['id'] == track['id'] for song in queue):
+        queue.insert(0, track)
+
+    try:
+        position = max(0, float(snapshot.get('position') or 0))
+    except (TypeError, ValueError):
+        position = 0
+    if track['durationSec'] > 0:
+        position = min(position, track['durationSec'])
+
+    now = time.time()
+    with ROOMS_LOCK:
+        _prune_rooms(now)
+        room = ROOMS.get(code)
+        if room is None:
+            return jsonify({'error': 'Room not found. It may have expired.'}), 404
+        if member_id not in room['members']:
+            return jsonify({'error': 'You are not a member of this room.'}), 403
+
+        previous_version = room['playback']['version'] if room['playback'] else 0
+        room['playback'] = {
+            'track': track,
+            'queue': queue,
+            'position': position,
+            'playing': snapshot.get('playing') is True,
+            'updatedAt': int(now * 1000),
+            'version': previous_version + 1,
+        }
+        room['lastActivity'] = now
+        return jsonify({'room': _public_room(room)})
 
 # yt-dlp configuration for audio extraction
 YDL_OPTS = {
@@ -32,6 +244,35 @@ YDL_OPTS = {
     'source_address': '0.0.0.0',
     'socket_timeout': 30,
 }
+
+
+def _audio_stream_variants(formats):
+    """Return the best and a lower-bitrate audio-only format when available."""
+    audio_formats = [
+        item for item in (formats or [])
+        if item.get('acodec') != 'none' and item.get('vcodec') == 'none' and item.get('url')
+    ]
+    if not audio_formats:
+        audio_formats = [
+            item for item in (formats or [])
+            if item.get('acodec') != 'none' and item.get('url')
+        ]
+    if not audio_formats:
+        return None, None
+
+    def bitrate(item):
+        try:
+            return float(item.get('abr') or item.get('tbr') or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    best = max(audio_formats, key=bitrate)
+    lower_options = [item for item in audio_formats if 0 < bitrate(item) <= 96]
+    if lower_options:
+        low = max(lower_options, key=bitrate)
+    else:
+        low = min(audio_formats, key=bitrate)
+    return best, low
 
 @app.route('/health')
 def health_check():
@@ -64,24 +305,9 @@ def search():
             if not video_id:
                 continue
 
-            # Get thumbnails
-            thumbnails = item.get('thumbnails', [])
-            thumb_url = thumbnails[-1]['url'] if thumbnails else f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-
-            # Duration parsing
-            duration_text = item.get('duration', '0:00')
-            duration_sec = parse_duration(duration_text)
-
-            songs.append({
-                "videoId": video_id,
-                "title": item.get('title', 'Unknown Title'),
-                "artist": item.get('artists', [{}])[0].get('name', 'Unknown Artist'),
-                "album": item.get('album', {}).get('name', '') if item.get('album') else '',
-                "duration": duration_text,
-                "durationSec": duration_sec,
-                "thumbnail": thumb_url,
-                "viewCount": item.get('viewCount', 0),
-            })
+            formatted = format_song_item(item, video_id)
+            if formatted:
+                songs.append(formatted)
 
         logger.info(f"Found {len(songs)} songs for query: {query}")
         return jsonify({"songs": songs})
@@ -111,20 +337,11 @@ def get_stream():
             if not info:
                 return jsonify({"error": "Could not extract video info"}), 404
 
-            # Get the best audio format URL
-            formats = info.get('formats', [])
-            audio_formats = [f for f in formats if f.get('acodec') != 'none' and f.get('vcodec') == 'none']
-
-            if not audio_formats:
-                # Fallback to any format with audio
-                audio_formats = [f for f in formats if f.get('acodec') != 'none']
-
-            if not audio_formats:
+            # Return two signed variants so each listener can choose based on
+            # their own measured connection instead of inheriting the host's.
+            best_audio, low_audio = _audio_stream_variants(info.get('formats', []))
+            if best_audio is None:
                 return jsonify({"error": "No audio format found"}), 404
-
-            # Sort by bitrate (highest first)
-            audio_formats.sort(key=lambda x: x.get('abr', 0) or x.get('tbr', 0) or 0, reverse=True)
-            best_audio = audio_formats[0]
 
             stream_url = best_audio.get('url')
             if not stream_url:
@@ -133,8 +350,10 @@ def get_stream():
             logger.info(f"Stream URL retrieved for {video_id}")
             return jsonify({
                 "streamUrl": stream_url,
+                "streamUrlLQ": (low_audio or best_audio).get('url'),
                 "format": best_audio.get('ext', 'm4a'),
                 "bitrate": best_audio.get('abr') or best_audio.get('tbr'),
+                "bitrateLQ": (low_audio or best_audio).get('abr') or (low_audio or best_audio).get('tbr'),
                 "title": info.get('title', ''),
                 "duration": info.get('duration', 0),
             })
@@ -168,9 +387,9 @@ def song_details():
         with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
             info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
             formats = info.get('formats', [])
-            audio_formats = [f for f in formats if f.get('acodec') != 'none' and f.get('vcodec') == 'none']
-            audio_formats.sort(key=lambda x: x.get('abr', 0) or x.get('tbr', 0) or 0, reverse=True)
-            stream_url = audio_formats[0].get('url') if audio_formats else None
+            best_audio, low_audio = _audio_stream_variants(formats)
+            stream_url = best_audio.get('url') if best_audio else None
+            stream_url_lq = (low_audio or best_audio).get('url') if best_audio else None
 
         thumbnails = video_details.get('thumbnail', {}).get('thumbnails', [])
         thumb_url = thumbnails[-1]['url'] if thumbnails else f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
@@ -181,10 +400,11 @@ def song_details():
             "videoId": video_id,
             "title": video_details.get('title', 'Unknown Title'),
             "artist": video_details.get('author', 'Unknown Artist'),
-            "album": song.get('album', {}).get('name', '') if song.get('album') else '',
+            "album": song.get('album', {}).get('name', '') if song.get('album') else "",
             "durationSec": duration_sec,
             "thumbnail": thumb_url,
             "streamUrl": stream_url,
+            "streamUrlLQ": stream_url_lq,
             "viewCount": int(video_details.get('viewCount', 0)),
         })
 
@@ -205,30 +425,44 @@ def parse_duration(duration_str: str) -> int:
         return 0
 
 
-def format_song_item(item: dict, video_id: str) -> dict | None:
-    """Format a song item from various YTMusic responses"""
+def format_song_item(item: dict, video_id: str, artist_fallback: str = '') -> dict | None:
+    """Format a song item from various YTMusic responses."""
     if item.get('resultType') and item.get('resultType') != 'song':
         return None
-    
+
     if not video_id:
         return None
-    
+
     thumbnails = item.get('thumbnails', [])
     thumb_url = thumbnails[-1]['url'] if thumbnails else f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-    
-    duration_text = item.get('duration', '0:00')
-    duration_sec = parse_duration(duration_text)
-    
-    artist_name = 'Unknown Artist'
-    artists = item.get('artists', [])
-    if artists:
-        artist_name = artists[0].get('name', 'Unknown Artist')
-    
-    album_name = ''
+
+    duration_text = str(item.get('duration') or item.get('length') or '0:00')
+    duration_sec = item.get('duration_seconds') or item.get('durationSec') or parse_duration(duration_text)
+
+    artists = item.get('artists') or []
+    if isinstance(artists, (dict, str)):
+        artists = [artists]
+
     album = item.get('album')
-    if album:
-        album_name = album.get('name', '')
-    
+    album_artists = album.get('artists', []) if isinstance(album, dict) else []
+    if isinstance(album_artists, (dict, str)):
+        album_artists = [album_artists]
+
+    artist_names = []
+    for artist in [*artists, *album_artists]:
+        name = artist.get('name') if isinstance(artist, dict) else artist if isinstance(artist, str) else None
+        if name and name not in artist_names:
+            artist_names.append(name)
+    if not artist_names:
+        artist = item.get('artist') or item.get('author')
+        if isinstance(artist, dict):
+            artist = artist.get('name')
+        artist_name = artist or artist_fallback or 'Unknown Artist'
+    else:
+        artist_name = ', '.join(artist_names)
+
+    album_name = album.get('name', '') if isinstance(album, dict) else (album or '')
+
     return {
         "videoId": video_id,
         "title": item.get('title', 'Unknown Title'),
@@ -237,13 +471,46 @@ def format_song_item(item: dict, video_id: str) -> dict | None:
         "duration": duration_text,
         "durationSec": duration_sec,
         "thumbnail": thumb_url,
-        "viewCount": item.get('viewCount', 0),
+        "viewCount": item.get('viewCount', item.get('views', 0)) or 0,
     }
 
 
-# =============================================================================
-# PHASE 2: Extended Catalog Endpoints
-# =============================================================================
+def _normalized_artist_text(value: str) -> str:
+    return ''.join(character for character in str(value).casefold() if character.isalnum())
+
+
+def _artist_match_score(query: str, name: str) -> float:
+    """Score exact, partial, and lightly misspelled artist-name matches."""
+    query_words = re.findall(r'[a-z0-9]+', str(query).casefold())
+    name_words = re.findall(r'[a-z0-9]+', str(name).casefold())
+    normalized_query = ''.join(query_words)
+    normalized_name = ''.join(name_words)
+    if not normalized_query or not normalized_name:
+        return 0.0
+
+    # Keep live one or two character artist suggestions responsive.
+    if len(normalized_query) <= 2:
+        return 1.0 if normalized_query in normalized_name else 0.0
+
+    if normalized_query in normalized_name:
+        extra_words = max(0, len(name_words) - len(query_words))
+        return max(0.0, 1.0 - extra_words * 0.12)
+
+    token_scores = []
+    for query_word in query_words:
+        best = max((
+            1.0 if query_word == name_word else
+            0.94 if query_word in name_word or name_word in query_word else
+            SequenceMatcher(None, query_word, name_word).ratio()
+            for name_word in name_words
+        ), default=0.0)
+        token_scores.append(best)
+
+    if any(score < 0.58 for score in token_scores):
+        return 0.0
+    extra_words = max(0, len(name_words) - len(query_words))
+    return max(0.0, sum(token_scores) / len(token_scores) - extra_words * 0.12)
+
 
 @app.route('/artist/<browse_id>')
 def get_artist(browse_id: str):
@@ -261,7 +528,7 @@ def get_artist(browse_id: str):
             for item in artist['songs']['results'][:10]:
                 video_id = item.get('videoId')
                 if video_id:
-                    formatted = format_song_item(item, video_id)
+                    formatted = format_song_item(item, video_id, artist.get('name', ''))
                     if formatted:
                         top_songs.append(formatted)
         
@@ -292,9 +559,25 @@ def get_artist(browse_id: str):
         related = []
         if 'related' in artist and 'results' in artist['related']:
             for rel in artist['related']['results'][:10]:
+                linked_artists = rel.get('artists') or []
+                primary_artist = linked_artists[0] if linked_artists and isinstance(linked_artists[0], dict) else {}
+                related_name = (
+                    rel.get('name')
+                    or rel.get('artist')
+                    or rel.get('title')
+                    or primary_artist.get('name')
+                )
+                if not related_name and rel.get('browseId'):
+                    try:
+                        related_profile = ytmusic.get_artist(rel['browseId'])
+                        related_name = related_profile.get('name') if related_profile else None
+                    except Exception as e:
+                        logger.debug(f"Could not resolve related artist {rel['browseId']}: {e}")
+                if not related_name:
+                    continue
                 related.append({
                     "browseId": rel.get('browseId'),
-                    "name": rel.get('name', 'Unknown Artist'),
+                    "name": related_name,
                     "thumbnails": rel.get('thumbnails', []),
                 })
         
@@ -423,7 +706,7 @@ def get_charts():
                     if not browse_id:
                         continue
                     formatted.append({
-                        "browseId": browse_id,
+                        "browseId": item.get('browseId'),
                         "name": item.get('title') or item.get('name', 'Unknown Artist'),
                         "subscribers": item.get('subscribers', ''),
                         "thumbnails": item.get('thumbnails', []) or [],
@@ -575,7 +858,10 @@ def get_radio(video_id: str):
     """Get radio/watch playlist for a song (infinite mix)"""
     try:
         logger.info(f"Fetching radio for: {video_id}")
-        watch_playlist = ytmusic.get_watch_playlist(video_id, limit=50)
+        # Build a song radio mix around the selected track. Without radio=True,
+        # YouTube Music returns the regular watch queue (often album/order based),
+        # which is not a related-song recommendation list.
+        watch_playlist = ytmusic.get_watch_playlist(video_id, limit=50, radio=True)
         
         tracks = []
         if 'tracks' in watch_playlist:
@@ -586,6 +872,7 @@ def get_radio(video_id: str):
                     if formatted:
                         tracks.append(formatted)
         
+        logger.info(f"Radio mix ready for {video_id}: {len(tracks)} tracks")
         return jsonify({
             "videoId": video_id,
             "tracks": tracks,
@@ -611,8 +898,10 @@ def search_all():
         
         songs = []
         artists = []
+        artist_candidates = []
         albums = []
         playlists = []
+        normalized_query = _normalized_artist_text(query)
         
         for item in results:
             rtype = item.get('resultType')
@@ -623,13 +912,20 @@ def search_all():
                     formatted = format_song_item(item, video_id)
                     if formatted:
                         songs.append(formatted)
-                        
             elif rtype == 'artist':
-                artists.append({
-                    "browseId": item.get('browseId'),
-                    "name": item.get('name', 'Unknown Artist'),
+                linked_artists = item.get('artists') or []
+                primary_artist = linked_artists[0] if linked_artists and isinstance(linked_artists[0], dict) else {}
+                artist_name = item.get('artist') or item.get('name') or item.get('title') or primary_artist.get('name')
+                browse_id = item.get('browseId') or item.get('id') or primary_artist.get('id')
+                if not artist_name or not browse_id:
+                    continue
+
+                artist_candidates.append({
+                    "browseId": browse_id,
+                    "name": artist_name,
                     "subscribers": item.get('subscribers', ''),
                     "thumbnails": item.get('thumbnails', []),
+                    "_score": _artist_match_score(query, artist_name),
                 })
                 
             elif rtype == 'album':
@@ -650,9 +946,64 @@ def search_all():
                     "thumbnails": item.get('thumbnails', []),
                 })
         
+        # If a broad search did not return a close artist match, ask the artist
+        # index directly. This catches common phonetic misspellings such as
+        # "Sidhe Maut" while keeping unrelated artist profiles out of results.
+        close_candidates = [candidate for candidate in artist_candidates if candidate['_score'] >= 0.60]
+        if not close_candidates and len(normalized_query) > 2:
+            try:
+                artist_results = ytmusic.search(query, filter='artists', limit=max(limit * 2, 10))
+                for item in artist_results:
+                    linked_artists = item.get('artists') or []
+                    primary_artist = linked_artists[0] if linked_artists and isinstance(linked_artists[0], dict) else {}
+                    artist_name = item.get('artist') or item.get('name') or item.get('title') or primary_artist.get('name')
+                    browse_id = item.get('browseId') or item.get('id') or primary_artist.get('id')
+                    if artist_name and browse_id:
+                        artist_candidates.append({
+                            "browseId": browse_id,
+                            "name": artist_name,
+                            "subscribers": item.get('subscribers', ''),
+                            "thumbnails": item.get('thumbnails', []),
+                            "_score": _artist_match_score(query, artist_name),
+                        })
+            except Exception as e:
+                logger.warning(f"Artist-only search fallback failed for {query}: {e}")
+
+        artist_candidates.sort(key=lambda candidate: candidate['_score'], reverse=True)
+        best_artist_score = artist_candidates[0]['_score'] if artist_candidates else 0.0
+        seen_artist_names = set()
+        for candidate in artist_candidates:
+            score = candidate.pop('_score', 0.0)
+            normalized_name = _normalized_artist_text(candidate['name'])
+            if score < max(0.60, best_artist_score - 0.12) or normalized_name in seen_artist_names:
+                continue
+            seen_artist_names.add(normalized_name)
+            artists.append(candidate)
+            if len(artists) >= min(limit, 5):
+                break
+
+        # Broad unfiltered search results sometimes omit linked artist objects.
+        # One filtered songs lookup fills those names by matching stable video IDs.
+        if len(normalized_query) >= 3 and any(song.get('artist') == 'Unknown Artist' for song in songs):
+            try:
+                song_results = ytmusic.search(query, filter='songs', limit=max(limit * 4, 20))
+                enriched_by_id = {}
+                for item in song_results:
+                    video_id = item.get('videoId')
+                    if video_id:
+                        formatted = format_song_item(item, video_id)
+                        if formatted and formatted.get('artist') != 'Unknown Artist':
+                            enriched_by_id[video_id] = formatted
+                for index, song in enumerate(songs):
+                    enriched = enriched_by_id.get(song.get('videoId'))
+                    if song.get('artist') == 'Unknown Artist' and enriched:
+                        songs[index] = enriched
+            except Exception as e:
+                logger.warning(f"Song artist enrichment failed for {query}: {e}")
+
         return jsonify({
             "songs": songs[:limit],
-            "artists": artists[:limit],
+            "artists": artists[:min(limit, 5)],
             "albums": albums[:limit],
             "playlists": playlists[:limit],
         })
@@ -665,4 +1016,4 @@ def search_all():
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
     logger.info(f"Starting SoftyFy YouTube Music Backend on port {port}")
-    app.run(host='0.0.0.0', port=port, debug=True)
+    app.run(host="0.0.0.0", port=port, debug=False)

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { getPlaylist, getStreamUrl } from '../../services/ytMusicApi'
+import { getPlaylist, getStreamVariants } from '../../services/ytMusicApi'
 import { usePlayer } from '../../context/PlayerContext'
 import type { Song } from '../../types/song'
 import { SongRow } from '../../components/song/SongRow'
@@ -54,7 +54,7 @@ export function PlaylistPage() {
       } catch (err: any) {
         if (!cancelled) {
           console.error('[PlaylistPage] Fetch error:', err)
-          setError(err.message || 'Failed to load playlist')
+          setError('Could not load this playlist. Try again in a moment.')
         }
       } finally {
         if (!cancelled) {
@@ -78,7 +78,7 @@ export function PlaylistPage() {
     durationSec: item.durationSec,
     audioSrc: '',
     coverSrc: item.thumbnail,
-    library: 'YouTube Music',
+    library: 'Music',
     videoId: item.videoId,
     source: 'youtube',
   })
@@ -88,8 +88,8 @@ export function PlaylistPage() {
     const playQueue = await Promise.all(songs.map(async (song) => {
       if (song.audioSrc || !song.videoId) return song
       try {
-        const streamUrl = await getStreamUrl(song.videoId!)
-        return { ...song, audioSrc: streamUrl }
+        const streams = await getStreamVariants(song.videoId!)
+        return { ...song, audioSrc: streams.high, audioSrcLQ: streams.low }
       } catch (e) {
         console.error(`Failed to get stream for ${song.videoId}`, e)
         return song
@@ -225,7 +225,7 @@ export function PlaylistPage() {
             <span>Time</span>
           </div>
           {tracks.map((song, index) => (
-            <SongRow key={song.id} song={song} queue={tracks} index={index} showSourceBadge={true} />
+            <SongRow key={song.id} song={song} queue={tracks} index={index} />
           ))}
         </div>
       </section>

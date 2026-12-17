@@ -18,17 +18,13 @@ import {
 import { buildAudioCandidates, pickAudioSource, preferKnownGood } from '../lib/audioSources'
 import { haptic } from '../lib/haptics'
 import { isSlowConnection, logApp } from '../lib/mediaDebug'
-import { getStreamUrl } from '../services/ytMusicApi'
+import { getRadio, getStreamVariants, type StreamVariants } from '../services/ytMusicApi'
 import {
   loadPreferences,
-  loadResumePositions,
   loadWorkingSources,
-  removeResumePosition,
   safeStorage,
   savePreferences,
-  saveResumePosition,
   saveWorkingSource,
-  type ResumePositions,
 } from '../lib/storage'
 import type { Song } from '../types/song'
 import {
@@ -38,12 +34,13 @@ import {
   nextPosition,
   playerReducer,
   type ActiveQuality,
+  type PlaybackQueueMode,
   type PlaybackStatus,
   type RepeatMode,
   type StreamingQuality,
 } from './playerReducer'
 
-export type { PlaybackStatus, RepeatMode, StreamingQuality } from './playerReducer'
+export type { PlaybackQueueMode, PlaybackStatus, RepeatMode, StreamingQuality } from './playerReducer'
 
 export interface PlayerApi {
   currentSong: Song | null
@@ -52,6 +49,8 @@ export interface PlayerApi {
   /** Remaining tracks in their current playback order (including shuffle). */
   upcomingSongs: Song[]
   status: PlaybackStatus
+  /** Intended playback state, including tracks whose stream is still loading. */
+  playbackIntent: boolean
   currentTime: number
   duration: number
   volume: number
@@ -66,10 +65,16 @@ export interface PlayerApi {
   /** Changes the setting for the NEXT song; never reloads the current one. */
   setStreamingQuality: (quality: StreamingQuality) => void
   /** Plays `song` within `queue` (the queue is used for next/prev/auto-advance). */
-  playSong: (song: Song, queue: Song[]) => void
+  playSong: (
+    song: Song,
+    queue: Song[],
+    mode?: PlaybackQueueMode,
+    options?: { startAt?: number | null; autoplay?: boolean },
+  ) => void
   /** Increments whenever the user selects a song via `playSong`. */
   selectionEpoch: number
   togglePlay: () => void
+  pause: () => void
   next: () => void
   previous: () => void
   seek: (time: number) => void
@@ -82,16 +87,28 @@ export interface PlayerApi {
 const PlayerContext = createContext<PlayerApi | null>(null)
 
 const TIMEUPDATE_THROTTLE_MS = 250
-const RESUME_PERSIST_INTERVAL_MS = 10_000
-const RESUME_MIN_TIME = 15
-const RESUME_MIN_DURATION = 60
-const RESUME_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000 // 30 days
 /** How long after a song change to hold off preloading the next one, so rapid
  *  skipping never competes with the active stream for bandwidth. */
 const WARM_DELAY_MS = 10_000
 /** On a fast connection, don't start warming until the current song is this
  *  close to its end. Slow connections trigger earlier (see warmNextSong). */
 const WARM_NEAR_END_S = 20
+const STREAM_LOOKUP_RETRY_DELAYS_MS = [450, 1100]
+const STREAM_URL_CACHE_MS = 15 * 60 * 1000
+const MAX_STREAM_REFRESH_ATTEMPTS = 2
+
+/** A few bounded retries cover transient tunnel/backend extraction failures. */
+async function getStreamVariantsWithRetry(videoId: string): Promise<StreamVariants> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await getStreamVariants(videoId)
+    } catch (error) {
+      const delay = STREAM_LOOKUP_RETRY_DELAYS_MS[attempt]
+      if (delay === undefined) throw error
+      await new Promise<void>((resolve) => window.setTimeout(resolve, delay))
+    }
+  }
+}
 
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(playerReducer, undefined, () =>
@@ -99,10 +116,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   )
   const stateRef = useRef(state)
   stateRef.current = state
-
-  // Resume-position store (trackId → { time, duration, updatedAt }).
-  const resumePositionsRef = useRef<ResumePositions>(loadResumePositions(safeStorage()))
-  const lastPersistRef = useRef(0)
+  const playbackQueueModeRef = useRef<PlaybackQueueMode>('sequential')
+  const radioRequestForSongRef = useRef<string | null>(null)
+  const radioRequestGenerationRef = useRef(0)
 
   // Per-song "this URL played successfully" memory — repeat plays start on a
   // host that is known to work instead of re-battling a flaky one.
@@ -123,26 +139,54 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const lastTimeUpdateRef = useRef(0)
   const resolvingStreamRef = useRef<string | null>(null)
+  const streamRefreshAttemptsRef = useRef({ songId: '', attempts: 0 })
+  const streamUrlCacheRef = useRef(new Map<string, { variants: StreamVariants; expiresAt: number }>())
+  const streamUrlRequestsRef = useRef(new Map<string, Promise<StreamVariants>>())
+
+  const resolveSongStreamVariants = useCallback((song: Song, forceRefresh = false): Promise<StreamVariants> => {
+    if (!song.videoId) return Promise.reject(new Error('This song has no video ID.'))
+    // The same YouTube video can arrive under different app song IDs (search,
+    // artist profile, room queue), so share the short-lived lookup by video ID.
+    const cacheKey = song.videoId
+    const cached = streamUrlCacheRef.current.get(cacheKey)
+    if (!forceRefresh && cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.variants)
+    const pending = streamUrlRequestsRef.current.get(cacheKey)
+    if (pending) return pending
+
+    const request = getStreamVariantsWithRetry(song.videoId)
+      .then((variants) => {
+        const now = Date.now()
+        let expiresAt = now + STREAM_URL_CACHE_MS
+        for (const url of new Set([variants.high, variants.low])) {
+          try {
+            // yt-dlp stream URLs carry their own expiry. Keep both variants
+            // only until the first signed URL is close to expiring.
+            const streamExpiry = Number(new URL(url).searchParams.get('expire')) * 1000
+            if (Number.isFinite(streamExpiry) && streamExpiry > 0) {
+              expiresAt = Math.min(expiresAt, streamExpiry - 30_000)
+            }
+          } catch {
+            // Some stream hosts do not expose an expiry query parameter.
+          }
+        }
+        if (expiresAt > now) streamUrlCacheRef.current.set(cacheKey, { variants, expiresAt })
+        while (streamUrlCacheRef.current.size > 32) {
+          const oldestKey = streamUrlCacheRef.current.keys().next().value
+          if (oldestKey === undefined) break
+          streamUrlCacheRef.current.delete(oldestKey)
+        }
+        return variants
+      })
+      .finally(() => streamUrlRequestsRef.current.delete(cacheKey))
+    streamUrlRequestsRef.current.set(cacheKey, request)
+    return request
+  }, [])
 
   const onTimeUpdate = useCallback((time: number) => {
     const now = performance.now()
     if (now - lastTimeUpdateRef.current < TIMEUPDATE_THROTTLE_MS) return
     lastTimeUpdateRef.current = now
     dispatch({ type: 'SET_CURRENT_TIME', time })
-
-    // Sub-throttled resume-position persistence (~every 10s).
-    const s = stateRef.current
-    if (now - lastPersistRef.current > RESUME_PERSIST_INTERVAL_MS) {
-      lastPersistRef.current = now
-      const song = currentSongOf(s)
-      const duration = s.duration
-      if (song !== null && duration > RESUME_MIN_DURATION && time > RESUME_MIN_TIME && time < duration - 10) {
-        const positions = { ...resumePositionsRef.current }
-        positions[song.id] = { time, duration, updatedAt: Date.now() }
-        resumePositionsRef.current = positions
-        saveResumePosition(safeStorage(), positions)
-      }
-    }
   }, [])
 
   const onDurationChange = useCallback((duration: number) => {
@@ -154,11 +198,45 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const onError = useCallback(() => {
+    const song = currentSongOf(stateRef.current)
+    if (song?.videoId) {
+      if (streamRefreshAttemptsRef.current.songId !== song.id) {
+        streamRefreshAttemptsRef.current = { songId: song.id, attempts: 0 }
+      }
+      if (streamRefreshAttemptsRef.current.attempts >= MAX_STREAM_REFRESH_ATTEMPTS) {
+        dispatch({ type: 'PLAY_FAILED' })
+        return
+      }
+      streamRefreshAttemptsRef.current.attempts += 1
+      const refreshAttempt = streamRefreshAttemptsRef.current.attempts
+      const startAt = stateRef.current.currentTime > 3 ? stateRef.current.currentTime : null
+      dispatch({ type: 'SET_STATUS', status: 'loading' })
+      void resolveSongStreamVariants(song, true)
+        .then((streams) => {
+          const latest = stateRef.current
+          if (currentSongOf(latest)?.id !== song.id) return
+          logApp('player.stream-refresh', { songId: song.id, attempt: refreshAttempt, result: 'resolved' })
+          dispatch({
+            type: 'REFRESH_STREAM',
+            songId: song.id,
+            streamUrl: streams.high,
+            streamUrlLQ: streams.low,
+            startAt,
+          })
+        })
+        .catch((error: unknown) => {
+          if (currentSongOf(stateRef.current)?.id !== song.id) return
+          console.warn('[Player] Fresh YouTube stream URL failed', error)
+          logApp('player.stream-refresh', { songId: song.id, attempt: refreshAttempt, result: 'failed' })
+          dispatch({ type: 'PLAY_FAILED' })
+        })
+      return
+    }
     dispatch({ type: 'PLAY_FAILED' })
-  }, [])
+  }, [resolveSongStreamVariants])
 
-  // A song ended: clear its resume entry and let the reducer resolve the next
-  // song (auto-advance, repeat, or stop). AUTO_NEXT (not NEXT) so the resolved
+  // A song ended: let the reducer resolve the next song (auto-advance, repeat,
+  // or stop). AUTO_NEXT (not NEXT) so the resolved
   // target always plays — the end-of-song `pause` event can flip status to
   // 'paused' right before `ended` is processed, and NEXT would then load the
   // next song without starting it. A subsequent play() on an ended element
@@ -166,7 +244,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const onEnded = useCallback(() => {
     const song = currentSongOf(stateRef.current)
     if (song !== null) {
-      resumePositionsRef.current = removeResumePosition(safeStorage(), resumePositionsRef.current, song.id)
+      if (streamRefreshAttemptsRef.current.songId === song.id) {
+        streamRefreshAttemptsRef.current = { songId: '', attempts: 0 }
+      }
     }
     dispatch({ type: 'AUTO_NEXT' })
   }, [])
@@ -205,15 +285,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       return
     }
 
-    // The warm preload must be pointed at the SAME tier the real load will use,
-    // otherwise the "next" track is downloaded twice (once per tier).
-    const choice = pickAudioSource(warmSong, stateRef.current.streamingQuality)
-    const candidates = buildAudioCandidates(choice.src)
-    const knownGood = workingSourcesRef.current[warmSong.id]
-    const preferred = preferKnownGood(candidates, knownGood)[0]
-
-    const targetKey = `${warmSong.id}:${preferred}`
-    if (warmTargetRef.current === targetKey) return
+    const pendingKey = `pending:${warmSong.id}`
+    if (warmTargetRef.current === pendingKey) return
+    const previousTargetKey = warmTargetRef.current
 
     // Throttle the cache probe so a repeating miss doesn't re-fire on every
     // 250 ms timeupdate while playback is progressing.
@@ -221,75 +295,109 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     lastWarmProbeRef.current = Date.now()
 
     const slow = isSlowConnection()
+    warmTargetRef.current = pendingKey
 
     void (async () => {
-      let cached = false
       try {
-        const cache = await caches.open(AUDIO_CACHE)
-        const match = await cache.match(preferred)
-        if (match && match.ok) {
-          const at = Number(match.headers.get(CACHED_AT_HEADER) || 0)
-          cached = Date.now() - at < AUDIO_MAX_AGE_MS
+        // YouTube queue items start without a direct audio URL. Resolve the next
+        // track before the current one ends so screen-off auto-advance does not
+        // need to begin with a cold backend lookup.
+        const streams = !warmSong.audioSrc && warmSong.videoId
+          ? await resolveSongStreamVariants(warmSong)
+          : null
+        const latest = stateRef.current
+        const latestTarget = nextPosition({ playOrder: latest.playOrder, position: latest.position, repeat: latest.repeat })
+        const latestSong = latestTarget === null ? null : latest.queue[latest.playOrder[latestTarget]] ?? null
+        if (latest.status !== 'playing' || latestSong?.id !== warmSong.id) {
+          if (warmTargetRef.current === pendingKey) warmTargetRef.current = ''
+          return
         }
-      } catch {
-        // Cache API unavailable — the fallback below streams on advance.
-      }
 
-      if (warmTargetRef.current !== '' && warmTargetRef.current !== targetKey) return
+        const playableSong = streams
+          ? { ...warmSong, audioSrc: streams.high, audioSrcLQ: streams.low }
+          : warmSong
+        // Match the tier the actual next-song load will pick for the current
+        // network and quality setting.
+        const choice = pickAudioSource(playableSong, latest.streamingQuality)
+        const candidates = buildAudioCandidates(choice.src)
+        const knownGood = workingSourcesRef.current[warmSong.id]
+        const preferred = preferKnownGood(candidates, knownGood)[0]
+        const targetKey = `${warmSong.id}:${preferred}`
 
-      if (cached) {
-        // Already cached: start the <audio> from cache so the next song begins
-        // with data in hand. This never costs network bandwidth while playing.
-        warmTargetRef.current = targetKey
-        warmEl.preload = 'auto'
-        warmEl.src = preferred
-        logApp('warm.decide', {
-          songId: warmSong.id,
-          cached: true,
-          slow,
-          quality: choice.quality,
-          qualityReason: choice.reason,
-          action: 'cached',
-        })
-        return
-      }
+        if (warmTargetRef.current !== pendingKey) return
+        if (previousTargetKey === targetKey) {
+          warmTargetRef.current = targetKey
+          return
+        }
 
-      if (slow) {
-        // Slow cellular: preload the ONE upcoming track now so it downloads
-        // ahead of reaching the buffer edge instead of stalling when the current
-        // song ends. Exactly one next track — never more — and the service
-        // worker's single-in-flight-fill rule aborts it the moment we skip.
-        warmTargetRef.current = targetKey
-        warmEl.preload = 'auto'
-        warmEl.src = preferred
+        let cached = false
+        try {
+          const cache = await caches.open(AUDIO_CACHE)
+          const match = await cache.match(preferred)
+          if (match && match.ok) {
+            const at = Number(match.headers.get(CACHED_AT_HEADER) || 0)
+            cached = Date.now() - at < AUDIO_MAX_AGE_MS
+          }
+        } catch {
+          // Cache API unavailable — the fallback below streams on advance.
+        }
+
+        if (warmTargetRef.current !== pendingKey) return
+
+        if (cached) {
+          // Already cached: start the <audio> from cache so the next song begins
+          // with data in hand. This never costs network bandwidth while playing.
+          warmTargetRef.current = targetKey
+          warmEl.preload = 'auto'
+          warmEl.src = preferred
+          logApp('warm.decide', {
+            songId: warmSong.id,
+            cached: true,
+            slow,
+            quality: choice.quality,
+            qualityReason: choice.reason,
+            action: 'cached',
+          })
+          return
+        }
+
+        if (slow) {
+          // Slow cellular: preload the ONE upcoming track now so it has real
+          // lead time before the current song ends. The service worker's
+          // single-in-flight-fill rule aborts this if the user skips.
+          warmTargetRef.current = targetKey
+          warmEl.preload = 'auto'
+          warmEl.src = preferred
+          logApp('warm.decide', {
+            songId: warmSong.id,
+            cached: false,
+            slow,
+            quality: choice.quality,
+            qualityReason: choice.reason,
+            action: 'network-warm',
+          })
+          return
+        }
+
+        // Fast network + miss: resolving the stream URL is already cached for
+        // auto-advance. Skip a competing full-file download here.
+        warmTargetRef.current = ''
+        warmEl.removeAttribute('src')
+        warmEl.load()
         logApp('warm.decide', {
           songId: warmSong.id,
           cached: false,
           slow,
           quality: choice.quality,
           qualityReason: choice.reason,
-          action: 'network-warm',
+          action: 'defer',
         })
-        return
+      } catch (error) {
+        if (warmTargetRef.current === pendingKey) warmTargetRef.current = ''
+        logApp('warm.resolve', { songId: warmSong.id, result: 'failed', error: String(error) })
       }
-
-      // Fast network + miss: starting a full-file background download of the
-      // next track would compete with the live stream for bandwidth. Leave the
-      // target unclaimed so a later pass (once the file is actually in cache)
-      // can still warm it cheaply.
-      warmTargetRef.current = ''
-      warmEl.removeAttribute('src')
-      warmEl.load()
-      logApp('warm.decide', {
-        songId: warmSong.id,
-        cached: false,
-        slow,
-        quality: choice.quality,
-        qualityReason: choice.reason,
-        action: 'defer',
-      })
     })()
-  }, [])
+  }, [resolveSongStreamVariants])
 
   // Network-aware warm trigger point: on a slow connection start the next-track
   // preload at ~50% of the current song so it has real lead time before the
@@ -336,47 +444,128 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     onSourceReady,
   })
 
-  const playSong = useCallback((song: Song, queue: Song[]) => {
+  const requestRelatedQueue = useCallback((song: Song) => {
+    if (song.source !== 'youtube' || !song.videoId || radioRequestForSongRef.current === song.id) return
+    const requestGeneration = ++radioRequestGenerationRef.current
+    radioRequestForSongRef.current = song.id
+
+    void getRadio(song.videoId)
+      .then((recommendations) => {
+        if (requestGeneration !== radioRequestGenerationRef.current) return
+        if (playbackQueueModeRef.current !== 'recommendations') return
+        const current = currentSongOf(stateRef.current)
+        if (current?.id !== song.id) return
+
+        const existingIds = new Set(stateRef.current.queue.map((item) => item.id))
+        const newRecommendations = recommendations
+          .filter((item) => item.id !== song.id && !existingIds.has(item.id))
+          .slice(0, 40)
+        if (newRecommendations.length > 0) {
+          dispatch({ type: 'APPEND_QUEUE', songs: newRecommendations })
+        }
+        logApp('radio.queue', {
+          songId: song.id,
+          received: recommendations.length,
+          appended: newRecommendations.length,
+        })
+      })
+      .catch((error: unknown) => {
+        if (radioRequestForSongRef.current === song.id) radioRequestForSongRef.current = null
+        console.warn('[Player] Could not load related songs', error)
+      })
+  }, [])
+
+  const playSong = useCallback((
+    song: Song,
+    queue: Song[],
+    mode: PlaybackQueueMode = 'sequential',
+    options?: { startAt?: number | null; autoplay?: boolean },
+  ) => {
     const current = currentSongOf(stateRef.current)
+    const modeChanged = playbackQueueModeRef.current !== mode
+    if (modeChanged) {
+      radioRequestGenerationRef.current += 1
+      radioRequestForSongRef.current = null
+    }
+    playbackQueueModeRef.current = mode
+
+    if (mode === 'recommendations' && modeChanged && current?.id === song.id) {
+      dispatch({ type: 'RESET_QUEUE_TO_CURRENT' })
+    }
+
     // Same already-resolved song: just resume/toggle via PLAY.
     if (current?.id === song.id && current.audioSrc) {
-      dispatch({ type: 'PLAY' })
+      if (options?.startAt !== undefined && options.startAt !== null) {
+        const target = clamp(options.startAt, 0, Math.max(0, stateRef.current.duration))
+        seekTo(target)
+        dispatch({ type: 'SEEK', time: target })
+      }
+      if (options?.autoplay === false) dispatch({ type: 'PAUSE' })
+      else dispatch({ type: 'PLAY' })
       setSelectionEpoch((epoch) => epoch + 1)
+      if (mode === 'recommendations') requestRelatedQueue(song)
       return
     }
     // Same unresolved song already loading: avoid restarting resolution.
     if (current?.id === song.id && !current.audioSrc && stateRef.current.status === 'loading') {
+      if (options?.autoplay !== undefined) {
+        dispatch({ type: 'SET_PLAY_INTENT_AUTOPLAY', autoplay: options.autoplay })
+      }
       setSelectionEpoch((epoch) => epoch + 1)
+      if (mode === 'recommendations') requestRelatedQueue(song)
       return
     }
 
-    const startIndex = queue.findIndex((s) => s.id === song.id)
+    const activeQueue = mode === 'recommendations' ? [song] : queue
+    const startIndex = activeQueue.findIndex((s) => s.id === song.id)
     if (startIndex < 0) return
-
-    // Look up saved resume position for this song.
-    let startAt: number | undefined
-    const saved = resumePositionsRef.current[song.id]
-    if (saved) {
-      const isFresh = Date.now() - saved.updatedAt < RESUME_MAX_AGE_MS
-      if (isFresh && saved.time > RESUME_MIN_TIME && saved.duration > RESUME_MIN_DURATION) {
-        startAt = saved.time
-      }
+    if (streamRefreshAttemptsRef.current.songId === song.id) {
+      streamRefreshAttemptsRef.current = { songId: '', attempts: 0 }
     }
+
     // Select the song immediately so UI shows loading on the clicked song.
     // Unresolved YouTube tracks are resolved by the play-effect below.
-    dispatch({ type: 'PLAY_SONG', queue, startIndex, startAt })
+    dispatch({
+      type: 'PLAY_SONG',
+      queue: activeQueue,
+      startIndex,
+      startAt: options?.startAt ?? null,
+      ...(options?.autoplay === undefined ? {} : { autoplay: options.autoplay }),
+    })
     setSelectionEpoch((epoch) => epoch + 1)
-  }, [])
+    if (mode === 'recommendations') requestRelatedQueue(song)
+  }, [requestRelatedQueue, seekTo])
 
   const togglePlay = useCallback(() => {
-    if (currentSongOf(stateRef.current) === null) return
-    if (stateRef.current.status === 'playing') {
-      dispatch({ type: 'PAUSE' })
+    const currentState = stateRef.current
+    if (currentSongOf(currentState) === null) return
+    const intendsToPlay = currentState.status === 'playing'
+      || (currentState.status === 'loading' && currentState.playIntent?.autoplay !== false)
+
+    if (intendsToPlay) {
+      if (currentState.status === 'loading' && currentState.playIntent !== null) {
+        dispatch({ type: 'SET_PLAY_INTENT_AUTOPLAY', autoplay: false })
+      } else {
+        dispatch({ type: 'PAUSE' })
+      }
       haptic(12)
     } else {
+      const current = currentSongOf(currentState)
+      if (currentState.status === 'error' && current?.id === streamRefreshAttemptsRef.current.songId) {
+        streamRefreshAttemptsRef.current = { songId: '', attempts: 0 }
+      }
       dispatch({ type: 'PLAY' })
       haptic(8)
     }
+  }, [])
+
+  const pause = useCallback(() => {
+    if (currentSongOf(stateRef.current) === null) return
+    if (stateRef.current.status === 'loading' && stateRef.current.playIntent !== null) {
+      dispatch({ type: 'SET_PLAY_INTENT_AUTOPLAY', autoplay: false })
+      return
+    }
+    dispatch({ type: 'PAUSE' })
   }, [])
 
   const next = useCallback(() => {
@@ -441,20 +630,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         resolvingStreamRef.current = song.id
         void (async () => {
           try {
-            const streamUrl = await getStreamUrl(song.videoId!)
+            const streams = await resolveSongStreamVariants(song)
             if (resolvingStreamRef.current !== song.id) return
             const currentNow = currentSongOf(stateRef.current)
             if (currentNow?.id !== song.id) return
 
-            const patchedQueue = queue.map((item) =>
-              item.id === song.id ? { ...item, audioSrc: streamUrl, audioSrcLQ: streamUrl } : item,
-            )
-            const startIndex = playOrder[position] ?? queue.findIndex((item) => item.id === song.id)
-            if (startIndex < 0) {
-              dispatch({ type: 'PLAY_FAILED' })
-              return
-            }
-            dispatch({ type: 'PLAY_SONG', queue: patchedQueue, startIndex })
+            // Resolve only the selected track in place. Re-dispatching PLAY_SONG
+            // here can overwrite a related queue that arrived while the stream
+            // URL was resolving, leaving Next with only the current song.
+            dispatch({
+              type: 'REFRESH_STREAM',
+              songId: song.id,
+              streamUrl: streams.high,
+              streamUrlLQ: streams.low,
+              startAt: stateRef.current.playIntent?.startAt ?? null,
+            })
           } catch (error) {
             if (resolvingStreamRef.current !== song.id) return
             const currentNow = currentSongOf(stateRef.current)
@@ -484,25 +674,30 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       candidates,
       workingSourcesRef.current[song.id],
     )
-    loadAndPlay(song.id, orderedCandidates, playIntent?.startAt ?? null, playIntent !== null, choice.quality)
+    const shouldAutoplay = playIntent !== null && playIntent.autoplay !== false
+    loadAndPlay(song.id, orderedCandidates, playIntent?.startAt ?? null, shouldAutoplay, choice.quality)
     if (playIntent !== null) {
-      logApp('song.start', {
-        songId: song.id,
-        title: song.title,
-        candidateCount: orderedCandidates.length,
-        slow: isSlowConnection(),
-        quality: choice.quality,
-        qualityReason: choice.reason,
-        preference,
-        src: choice.src,
-      })
+      if (shouldAutoplay) {
+        logApp('song.start', {
+          songId: song.id,
+          title: song.title,
+          candidateCount: orderedCandidates.length,
+          slow: isSlowConnection(),
+          quality: choice.quality,
+          qualityReason: choice.reason,
+          preference,
+          src: choice.src,
+        })
+      } else {
+        dispatch({ type: 'SET_STATUS', status: 'paused' })
+      }
       dispatch({ type: 'CONSUME_PLAY_INTENT' })
     }
     warmTimerRef.current = setTimeout(() => {
       warmTimerRef.current = null
       warmNextSong()
     }, WARM_DELAY_MS)
-  }, [queue, playOrder, position, playIntent, loadAndPlay, clearSource, warmNextSong])
+  }, [queue, playOrder, position, playIntent, loadAndPlay, clearSource, warmNextSong, resolveSongStreamVariants])
 
   // Pause the real <audio> element whenever the reducer resolves to a paused
   // state (user pause, or next/previous that must stay stopped). The load
@@ -531,37 +726,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     )
   }, [state.volume, state.muted, state.repeat, state.shuffle, state.streamingQuality])
 
-  // Persist resume position immediately on pause (covers the "close app while paused" case).
-  useEffect(() => {
-    const s = stateRef.current
-    if (s.status !== 'paused') return
-    const song = currentSongOf(s)
-    const { duration, currentTime } = s
-    if (song !== null && duration > RESUME_MIN_DURATION && currentTime > RESUME_MIN_TIME && currentTime < duration - 10) {
-      const positions = { ...resumePositionsRef.current }
-      positions[song.id] = { time: currentTime, duration, updatedAt: Date.now() }
-      resumePositionsRef.current = positions
-      saveResumePosition(safeStorage(), positions)
-    }
-  }, [])
-
-  // Persist resume position on pagehide (browser tab close / navigation).
-  useEffect(() => {
-    const onPageHide = () => {
-      const s = stateRef.current
-      const song = currentSongOf(s)
-      const { duration, currentTime } = s
-      if (song !== null && duration > RESUME_MIN_DURATION && currentTime > RESUME_MIN_TIME && currentTime < duration - 10) {
-        const positions = { ...resumePositionsRef.current }
-        positions[song.id] = { time: currentTime, duration, updatedAt: Date.now() }
-        resumePositionsRef.current = positions
-        saveResumePosition(safeStorage(), positions)
-      }
-    }
-    window.addEventListener('pagehide', onPageHide)
-    return () => window.removeEventListener('pagehide', onPageHide)
-  }, [])
-
   // Release the hidden next-song preloader on unmount.
   useEffect(() => {
     return () => {
@@ -587,6 +751,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     },
     [state.playOrder, state.position, state.queue, state.repeat],
   )
+
+  // Resolve only the next song's short-lived stream URL while the current song
+  // plays. This is metadata work (no audio download), so the next track can
+  // start without waiting for yt-dlp when either listener presses Next.
+  useEffect(() => {
+    const nextSong = upcomingSongs[0]
+    if (state.status !== 'playing' || !nextSong) return
+    warmNextSong()
+  }, [state.status, upcomingSongs, warmNextSong])
 
   // Media Session API — lockscreen / OS media controls where available.
   // Every handler delegates to the exact same functions the in-app buttons
@@ -728,6 +901,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       queue: state.queue,
       upcomingSongs,
       status: state.status,
+      playbackIntent: state.status === 'playing'
+        || (state.status === 'loading' && state.playIntent?.autoplay !== false),
       currentTime: state.currentTime,
       duration: state.duration,
       volume: state.volume,
@@ -741,6 +916,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       playSong,
       selectionEpoch,
       togglePlay,
+      pause,
       next,
       previous,
       seek,
@@ -754,6 +930,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       state.queue,
       upcomingSongs,
       state.status,
+      state.playIntent,
       state.currentTime,
       state.duration,
       state.volume,
@@ -767,6 +944,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       playSong,
       selectionEpoch,
       togglePlay,
+      pause,
       next,
       previous,
       seek,

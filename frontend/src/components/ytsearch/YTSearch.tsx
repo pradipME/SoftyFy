@@ -2,7 +2,7 @@ import type { Song } from '../../types/song'
 import { API_BASE } from '../../config/api'
 
 /**
- * YouTube Music Integration for SoftyFy
+ * Music search integration for SoftyFy
  * Bypasses restriction by getting direct audio CDN links from our Flask backend.
  */
 
@@ -51,6 +51,6 @@ export function ytToSong(yt: YTResult, streamUrl: string): Song {
     durationSec: yt.duration,
     audioSrc: streamUrl,
     coverSrc: yt.thumbnail,
-    library: 'YouTube Music'
+    library: 'Music'
   }
 }

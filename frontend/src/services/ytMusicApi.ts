@@ -14,11 +14,18 @@ interface SearchResponse {
 
 interface StreamResponse {
   streamUrl: string;
+  streamUrlLQ?: string;
   format: string;
   bitrate: number | null;
+  bitrateLQ?: number | null;
   title: string;
   duration: number;
   error?: string;
+}
+
+export interface StreamVariants {
+  high: string;
+  low: string;
 }
 
 interface SongDetailsResponse {
@@ -27,9 +34,9 @@ interface SongDetailsResponse {
   artist: string;
   album: string;
   durationSec: number;
-  thumbnail: string;
+  thumbnail: string | null;
   streamUrl: string | null;
-  viewCount: number;
+  streamUrlLQ?: string | null;
   error?: string;
 }
 
@@ -57,7 +64,7 @@ export function mapYTSongToSong(ytSong: YTSong): Song {
     durationSec: ytSong.durationSec,
     audioSrc: '', // Will be populated with streamUrl when playing
     coverSrc: ytSong.thumbnail,
-    library: 'YouTube Music',
+    library: 'Music',
     // Custom fields for YT Music tracks
     videoId: ytSong.videoId,
     source: 'youtube' as const,
@@ -65,55 +72,71 @@ export function mapYTSongToSong(ytSong: YTSong): Song {
 }
 
 /**
- * Search YouTube Music for songs
+ * Search YouTube Music for songs via the Flask backend
  */
-export async function searchSongs(query: string, limit = 20): Promise<Song[]> {
+export async function searchSongs(query: string, limit = 20, signal?: AbortSignal): Promise<Song[]> {
   const url = buildUrl(API_ENDPOINTS.search, { q: query, limit });
-  
+
   const response = await fetch(url, {
     method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    mode: 'cors',
+    headers: {
+      'ngrok-skip-browser-warning': 'true',
+      'Content-Type': 'application/json',
+    },
+    credentials: 'omit',
+    signal,
   });
-  
+
   if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Search failed' }));
+    const error = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
     throw new Error(error.error || `Search failed: ${response.status}`);
   }
-  
+
   const data: SearchResponse = await response.json();
-  
+
   if (data.error) {
     throw new Error(data.error);
   }
-  
+
   return data.songs.map(mapYTSongToSong);
 }
 
 /**
  * Get direct audio stream URL for a video ID
  */
-export async function getStreamUrl(videoId: string): Promise<string> {
+export async function getStreamVariants(videoId: string): Promise<StreamVariants> {
   const url = buildUrl(API_ENDPOINTS.getStream, { id: videoId });
-  
+
   const response = await fetch(url, {
     method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    mode: 'cors',
+    headers: {
+      'ngrok-skip-browser-warning': 'true',
+      'Content-Type': 'application/json',
+    },
+    credentials: 'omit',
   });
-  
+
   if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Failed to get stream' }));
+    const error = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
     throw new Error(error.error || `Stream request failed: ${response.status}`);
   }
-  
+
   const data: StreamResponse = await response.json();
-  
+
   if (data.error) {
     throw new Error(data.error);
   }
-  
-  return data.streamUrl;
+
+  if (!data.streamUrl) {
+    throw new Error('Backend returned an empty stream URL');
+  }
+
+  return { high: data.streamUrl, low: data.streamUrlLQ || data.streamUrl };
+}
+
+/** Backwards-compatible helper for callers that only need the best stream. */
+export async function getStreamUrl(videoId: string): Promise<string> {
+  return (await getStreamVariants(videoId)).high;
 }
 
 /**
@@ -121,24 +144,27 @@ export async function getStreamUrl(videoId: string): Promise<string> {
  */
 export async function getSongDetails(videoId: string): Promise<Song> {
   const url = buildUrl(API_ENDPOINTS.songDetails, { id: videoId });
-  
+
   const response = await fetch(url, {
     method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    mode: 'cors',
+    headers: {
+      'ngrok-skip-browser-warning': 'true',
+      'Content-Type': 'application/json',
+    },
+    credentials: 'omit',
   });
-  
+
   if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Failed to get song details' }));
+    const error = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
     throw new Error(error.error || `Song details request failed: ${response.status}`);
   }
-  
+
   const data: SongDetailsResponse = await response.json();
-  
+
   if (data.error) {
     throw new Error(data.error);
   }
-  
+
   return {
     id: `yt:${data.videoId}`,
     title: data.title,
@@ -146,10 +172,10 @@ export async function getSongDetails(videoId: string): Promise<Song> {
     album: data.album || undefined,
     durationSec: data.durationSec,
     audioSrc: data.streamUrl || '',
-    coverSrc: data.thumbnail,
-    library: 'YouTube Music',
+    audioSrcLQ: data.streamUrlLQ || data.streamUrl || '',
+    coverSrc: data.thumbnail || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    library: 'Music',
     videoId: data.videoId,
-    source: 'youtube' as const,
   };
 }
 
@@ -158,9 +184,13 @@ export async function getSongDetails(videoId: string): Promise<Song> {
  */
 export async function checkHealth(): Promise<boolean> {
   try {
-    const response = await fetch(buildUrl(API_ENDPOINTS.health), {
+    const url = buildUrl(API_ENDPOINTS.health);
+    const response = await fetch(url, {
       method: 'GET',
-      mode: 'cors',
+      headers: {
+        'ngrok-skip-browser-warning': 'true',
+      },
+      credentials: 'omit',
     });
     return response.ok;
   } catch {
@@ -168,11 +198,7 @@ export async function checkHealth(): Promise<boolean> {
   }
 }
 
-// =============================================================================
-// PHASE 2: Extended Catalog API Functions
-// =============================================================================
-
-// Type definitions for extended responses
+// Extended YouTube Music catalog responses used by the browse pages.
 export interface YTArtist {
   browseId: string;
   name: string;
@@ -213,16 +239,16 @@ export interface YTPlaylist {
 }
 
 export interface YTCharts {
-  topSongs: Array<YTSong>;
+  topSongs: YTSong[];
   topArtists: Array<{ browseId: string; name: string; subscribers: string; thumbnails: Array<{ url: string }> }>;
-  trending: Array<YTSong>;
-  viral: Array<YTSong>;
+  trending: YTSong[];
+  viral: YTSong[];
 }
 
 export interface YTCategory {
   params: string;
   title: string;
-  thumbnails: Array<{ url: string; width: number; height: number }>;
+  thumbnails: Array<{ url: string; width?: number; height?: number }>;
   playlists: Array<{ browseId: string; title: string; thumbnails: Array<{ url: string }> }>;
 }
 
@@ -231,188 +257,28 @@ export interface YTCategoriesResponse {
 }
 
 export interface YTNewReleasesResponse {
-  albums: Array<{ browseId: string; title: string; artists: Array<{ name: string }>; year: string; type: string; thumbnails: Array<{ url: string }> }>;
+  albums: Array<{
+    browseId: string;
+    title: string;
+    artists: Array<{ name: string }>;
+    year: string;
+    type: string;
+    thumbnails: Array<{ url: string }>;
+  }>;
 }
 
 export interface YTRadioResponse {
   videoId: string;
-  tracks: Array<YTSong>;
+  tracks: YTSong[];
 }
 
 export interface YTSearchAllResponse {
-  songs: Array<YTSong>;
+  songs: YTSong[];
   artists: Array<{ browseId: string; name: string; subscribers: string; thumbnails: Array<{ url: string }> }>;
   albums: Array<{ browseId: string; title: string; artists: Array<{ name: string }>; year: string; type: string; thumbnails: Array<{ url: string }> }>;
   playlists: Array<{ browseId: string; title: string; author: string; thumbnails: Array<{ url: string }> }>;
 }
 
-export function mapYTSongsToSongs(songs: YTSong[] | undefined | null): Song[] {
-  return (songs ?? []).map(mapYTSongToSong);
-}
-
-/**
- * Get artist details with top songs, albums, singles, related artists
- */
-export async function getArtist(browseId: string): Promise<YTArtist> {
-  const url = buildUrl(`${API_ENDPOINTS.artist}/${browseId}`);
-  
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    mode: 'cors',
-  });
-  
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Failed to get artist' }));
-    throw new Error(error.error || `Artist request failed: ${response.status}`);
-  }
-  
-  return response.json();
-}
-
-/**
- * Get album details with all tracks
- */
-export async function getAlbum(browseId: string): Promise<YTAlbum> {
-  const url = buildUrl(`${API_ENDPOINTS.album}/${browseId}`);
-  
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    mode: 'cors',
-  });
-  
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Failed to get album' }));
-    throw new Error(error.error || `Album request failed: ${response.status}`);
-  }
-  
-  return response.json();
-}
-
-/**
- * Get playlist details with all tracks
- */
-export async function getPlaylist(browseId: string): Promise<YTPlaylist> {
-  const url = buildUrl(`${API_ENDPOINTS.playlist}/${browseId}`);
-  
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    mode: 'cors',
-  });
-  
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Failed to get playlist' }));
-    throw new Error(error.error || `Playlist request failed: ${response.status}`);
-  }
-  
-  return response.json();
-}
-
-/**
- * Get charts (top songs, top artists, trending, viral)
- */
-export async function getCharts(): Promise<YTCharts> {
-  const url = buildUrl(API_ENDPOINTS.charts);
-  
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    mode: 'cors',
-  });
-  
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Failed to get charts' }));
-    throw new Error(error.error || `Charts request failed: ${response.status}`);
-  }
-  
-  return response.json();
-}
-
-/**
- * Get mood/genre categories with playlists
- */
-export async function getCategories(): Promise<YTCategory[]> {
-  const url = buildUrl(API_ENDPOINTS.categories);
-  
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    mode: 'cors',
-  });
-  
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Failed to get categories' }));
-    throw new Error(error.error || `Categories request failed: ${response.status}`);
-  }
-  
-  const data: YTCategoriesResponse = await response.json();
-  return data.categories;
-}
-
-/**
- * Get new releases
- */
-export async function getNewReleases(): Promise<YTNewReleasesResponse> {
-  const url = buildUrl(API_ENDPOINTS.newReleases);
-  
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    mode: 'cors',
-  });
-  
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Failed to get new releases' }));
-    throw new Error(error.error || `New releases request failed: ${response.status}`);
-  }
-  
-  return response.json();
-}
-
-/**
- * Get radio/watch playlist for a song
- */
-export async function getRadio(videoId: string): Promise<Song[]> {
-  const url = buildUrl(`${API_ENDPOINTS.radio}/${videoId}`);
-  
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    mode: 'cors',
-  });
-  
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Failed to get radio' }));
-    throw new Error(error.error || `Radio request failed: ${response.status}`);
-  }
-  
-  const data: YTRadioResponse = await response.json();
-  return mapYTSongsToSongs(data.tracks);
-}
-
-/**
- * Search all types: songs, artists, albums, playlists
- */
-export async function searchAll(query: string, limit = 10): Promise<YTSearchAllResponse> {
-  const url = buildUrl(API_ENDPOINTS.searchAll, { q: query, limit });
-  
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    mode: 'cors',
-  });
-  
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Search failed' }));
-    throw new Error(error.error || `Search failed: ${response.status}`);
-  }
-  
-  return response.json();
-}
-
-// Extended types for Phase 2 (will be implemented when backend adds endpoints)
 export interface YTAlbumTrack {
   videoId: string;
   title: string;
@@ -422,4 +288,64 @@ export interface YTAlbumTrack {
   durationSec: number;
   thumbnail: string;
   viewCount: number;
+}
+
+export function mapYTSongsToSongs(songs: YTSong[] | undefined | null): Song[] {
+  return (songs ?? []).map(mapYTSongToSong);
+}
+
+async function fetchCatalog<T>(endpoint: string, label: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(endpoint, {
+    method: 'GET',
+    headers: {
+      'ngrok-skip-browser-warning': 'true',
+      'Content-Type': 'application/json',
+    },
+    credentials: 'omit',
+    signal,
+  });
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
+    throw new Error(error.error || `${label} request failed: ${response.status}`);
+  }
+
+  return response.json() as Promise<T>;
+}
+
+export async function getArtist(browseId: string): Promise<YTArtist> {
+  return fetchCatalog(buildUrl(`${API_ENDPOINTS.artist}/${encodeURIComponent(browseId)}`), 'Artist');
+}
+
+export async function getAlbum(browseId: string): Promise<YTAlbum> {
+  return fetchCatalog(buildUrl(`${API_ENDPOINTS.album}/${encodeURIComponent(browseId)}`), 'Album');
+}
+
+export async function getPlaylist(browseId: string): Promise<YTPlaylist> {
+  return fetchCatalog(buildUrl(`${API_ENDPOINTS.playlist}/${encodeURIComponent(browseId)}`), 'Playlist');
+}
+
+export async function getCharts(): Promise<YTCharts> {
+  return fetchCatalog(buildUrl(API_ENDPOINTS.charts), 'Charts');
+}
+
+export async function getCategories(): Promise<YTCategory[]> {
+  const data = await fetchCatalog<YTCategoriesResponse>(buildUrl(API_ENDPOINTS.categories), 'Categories');
+  return data.categories;
+}
+
+export async function getNewReleases(): Promise<YTNewReleasesResponse> {
+  return fetchCatalog(buildUrl(API_ENDPOINTS.newReleases), 'New releases');
+}
+
+export async function getRadio(videoId: string): Promise<Song[]> {
+  const data = await fetchCatalog<YTRadioResponse>(
+    buildUrl(`${API_ENDPOINTS.radio}/${encodeURIComponent(videoId)}`),
+    'Radio',
+  );
+  return mapYTSongsToSongs(data.tracks);
+}
+
+export async function searchAll(query: string, limit = 10, signal?: AbortSignal): Promise<YTSearchAllResponse> {
+  return fetchCatalog(buildUrl(API_ENDPOINTS.searchAll, { q: query, limit }), 'Search', signal);
 }

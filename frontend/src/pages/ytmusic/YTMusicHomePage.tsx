@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { getCharts, getCategories, getNewReleases, mapYTSongsToSongs, getStreamUrl } from '../../services/ytMusicApi'
+import { getCharts, getCategories, getNewReleases, mapYTSongsToSongs, getStreamVariants } from '../../services/ytMusicApi'
 import { usePlayer } from '../../context/PlayerContext'
 import type { Song } from '../../types/song'
 import { SongRow } from '../../components/song/SongRow'
@@ -44,7 +44,6 @@ function ChartSection({ title, subtitle, songs, onPlayAll, icon }: ChartSectionP
             song={song}
             queue={displaySongs}
             index={index}
-            showSourceBadge={true}
           />
         ))}
       </div>
@@ -66,7 +65,7 @@ function CategoryCard({ category }: CategoryCardProps) {
   
   return (
     <Link
-      to={`/ytmusic/browse/${category.params}`}
+      to={`/discover/browse/${category.params}`}
       className="group block bg-white/[0.025] border border-white/10 rounded-xl overflow-hidden transition-all hover:border-accent/40 hover:bg-white/[0.05]"
     >
       <div className="relative aspect-square">
@@ -105,7 +104,7 @@ function NewReleaseCard({ album }: NewReleaseCardProps) {
   
   return (
     <Link
-      to={`/ytmusic/album/${album.browseId}`}
+      to={`/discover/album/${album.browseId}`}
       className="group block"
     >
       <div className="relative aspect-square mb-3">
@@ -177,7 +176,7 @@ export function YTMusicHomePage() {
       } catch (err: any) {
         if (!cancelled) {
           console.error('[YTMusicHome] Fetch error:', err)
-          setError(err.message || 'Failed to load YouTube Music home')
+          setError('Could not load your recommendations. Try again in a moment.')
         }
       } finally {
         if (!cancelled) {
@@ -198,8 +197,8 @@ export function YTMusicHomePage() {
     const playQueue = await Promise.all(songs.map(async (song) => {
       if (song.audioSrc || !song.videoId) return song
       try {
-        const streamUrl = await getStreamUrl(song.videoId)
-        return { ...song, audioSrc: streamUrl }
+        const streams = await getStreamVariants(song.videoId)
+        return { ...song, audioSrc: streams.high, audioSrcLQ: streams.low }
       } catch (e) {
         console.error(`Failed to get stream for ${song.videoId}`, e)
         return song
@@ -212,7 +211,7 @@ export function YTMusicHomePage() {
     return (
       <div className="sonic-page">
         <header className="mb-8">
-          <p className="sonic-eyebrow">YouTube Music</p>
+          <p className="sonic-eyebrow">Discover</p>
           <h1 className="sonic-page-title mt-3">Discover music</h1>
         </header>
         <div className="space-y-8" aria-busy="true">
@@ -237,7 +236,7 @@ export function YTMusicHomePage() {
     return (
       <div className="sonic-page">
         <header className="mb-8">
-          <p className="sonic-eyebrow">YouTube Music</p>
+          <p className="sonic-eyebrow">Discover</p>
           <h1 className="sonic-page-title mt-3">Discover music</h1>
         </header>
         <div className="sonic-empty" role="alert">
@@ -260,7 +259,7 @@ export function YTMusicHomePage() {
   return (
     <div className="sonic-page">
       <header className="mb-8">
-        <p className="sonic-eyebrow">YouTube Music</p>
+        <p className="sonic-eyebrow">Discover</p>
         <h1 className="sonic-page-title mt-3">Discover music</h1>
         <p className="sonic-page-intro mt-2">Charts, new releases, and personalized recommendations</p>
       </header>
@@ -314,7 +313,7 @@ export function YTMusicHomePage() {
             {charts.topArtists.slice(0, 12).map((artist) => (
               <Link
                 key={artist.browseId}
-                to={`/ytmusic/artist/${artist.browseId}`}
+                to={`/discover/artist/${artist.browseId}`}
                 className="group block"
               >
                 <div className="relative aspect-square mb-3 rounded-full overflow-hidden">
@@ -347,7 +346,7 @@ export function YTMusicHomePage() {
               </div>
             </div>
             <Link
-              to="/ytmusic/browse"
+              to="/discover/browse"
               className="text-sm text-accent hover:underline"
             >
               View all
@@ -373,7 +372,7 @@ export function YTMusicHomePage() {
               </div>
             </div>
             <Link
-              to="/ytmusic/new-releases"
+              to="/discover/new-releases"
               className="text-sm text-accent hover:underline"
             >
               View all
