@@ -1157,7 +1157,7 @@
   .sonic-now-art-frame { width: min(72vw, 332px, 36dvh); flex: none; }
   .sonic-now-art-frame img { border-radius: 9px; box-shadow: none; }
   .sonic-now-art-window { border-radius: 9px; }
-  .sonic-now-play-column { flex: none; width: 100%; max-width: 520px; margin-top: 188px; padding-bottom: 4px; }
+  .sonic-now-play-column { flex: none; width: 100%; max-width: 520px; margin-top: 220px; padding-bottom: 4px; }
   .sonic-now-heading { display: none; }
   .metro-now-label { display: grid; gap: 6px; text-align: center; }
   .metro-now-label span { color: var(--color-fg); font-size: 19px; font-weight: 500; letter-spacing: -.02em; }
