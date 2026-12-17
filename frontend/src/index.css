@@ -1149,21 +1149,21 @@
     .metro-mini-action:hover { border-color: #ff4e45; background: #3a1a1a; color: #ffffff; }
   }
   .sonic-now-playing { background: #0a0a0a; backdrop-filter: none; }
-  .sonic-now-playing-inner { display: flex; width: calc(100% - 48px); height: 100dvh; min-height: 100dvh; flex-direction: column; justify-content: flex-start; gap: 12px; padding: max(env(safe-area-inset-top),16px) 0 calc(28px + env(safe-area-inset-bottom)); }
+  .sonic-now-playing-inner { display: flex; width: calc(100% - 48px); height: 100dvh; min-height: 100dvh; flex-direction: column; justify-content: flex-start; gap: 10px; padding: max(env(safe-area-inset-top),14px) 0 calc(20px + env(safe-area-inset-bottom)); }
   .metro-now-top-heading { position: relative; display: flex; flex: none; align-items: center; justify-content: space-between; min-height: 44px; margin-bottom: 0; }
   .metro-now-label { margin-inline: auto; }
   .metro-now-top-heading .sonic-now-close { top: 6px; }
-  .sonic-now-art-column { min-height: 0; flex: 1 1 auto; justify-content: center; margin: 6px 0 10px; }
-  .sonic-now-art-frame { width: min(74vw, 340px, 38dvh); flex: none; }
+  .sonic-now-art-column { min-height: 0; flex: 0 0 auto; justify-content: center; margin: 2px 0 0; }
+  .sonic-now-art-frame { width: min(72vw, 332px, 36dvh); flex: none; }
   .sonic-now-art-frame img { border-radius: 9px; box-shadow: none; }
   .sonic-now-art-window { border-radius: 9px; }
-  .sonic-now-play-column { flex: none; width: 100%; max-width: 520px; margin-top: 0; padding-bottom: 0; }
+  .sonic-now-play-column { flex: none; width: 100%; max-width: 520px; margin-top: 108px; padding-bottom: 4px; }
   .sonic-now-heading { display: none; }
   .metro-now-label { display: grid; gap: 6px; text-align: center; }
   .metro-now-label span { color: var(--color-fg); font-size: 19px; font-weight: 500; letter-spacing: -.02em; }
   .metro-now-label small { color: #aaaaaa; font-size: 17px; font-weight: 450; }
   .sonic-now-close { position: absolute; top: -4px; right: 0; width: 35px; height: 35px; background: transparent; color: #aaaaaa; opacity: .55; }
-  .metro-now-song-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin: 0 0 16px; }
+  .metro-now-song-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin: 0 0 14px; }
   .metro-now-song-copy { min-width: 0; flex: 1; overflow: hidden; padding-top: 2px; }
   .metro-now-song-swap { min-width: 0; }
   .sonic-now-title { overflow: hidden; margin: 0; color: var(--color-fg); font-size: clamp(24px,6.8vw,32px); font-weight: 730; letter-spacing: -.035em; line-height: 1.15; text-overflow: ellipsis; white-space: nowrap; }
@@ -1176,16 +1176,16 @@
   .metro-now-song-actions svg { width: 24px; height: 24px; stroke-width: 2.2; }
   .metro-now-song-actions .is-liked { color: #9b3131; }
   .metro-quality-note { display: none; }
-  .sonic-now-play-column .sonic-player-progress { margin-top: 14px; }
+  .sonic-now-play-column .sonic-player-progress { margin-top: 12px; }
   .sonic-now-play-column .scrubber { height: 5px; border-radius: 6px; background: linear-gradient(to right, var(--metro-accent) var(--fill,0%), #3a3a3a var(--fill,0%)); }
   .sonic-player-times { margin-top: 8px; color: #aaaaaa; font-size: 13px; }
-  .sonic-now-transport { display: grid; grid-template-columns: 64px minmax(0,1fr) 64px; align-items: center; gap: 12px; margin-top: 18px; }
+  .sonic-now-transport { display: grid; grid-template-columns: 64px minmax(0,1fr) 64px; align-items: center; gap: 12px; margin-top: 16px; }
   .sonic-now-transport .sonic-control-button { width: 64px; height: 64px; border-radius: 50%; background: var(--color-elevated); color: #e8e1cb; }
   .sonic-now-transport .sonic-control-button svg { width: 27px; height: 27px; }
   .sonic-now-transport .sonic-play-button { display: flex; width: 100%; height: 64px; justify-content: center; gap: 14px; border-radius: 999px; background: #f5f3ec; color: #0c0c0a; }
   .sonic-now-transport .sonic-play-button svg { width: 25px; height: 25px; }
   .metro-play-label { display: inline; color: #111; font-size: 18px; font-weight: 500; }
-  .metro-now-tools { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)) 56px; align-items: center; gap: 10px; margin-top: 22px; }
+  .metro-now-tools { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)) 56px; align-items: center; gap: 10px; margin-top: 18px; }
   .sonic-now-transport > .sonic-control-button:first-child, .sonic-now-transport > .sonic-control-button:last-child { display: none; }
   .metro-now-tools > button { display: grid; width: 47px; height: 47px; place-items: center; border: 1px solid #333; border-radius: 5px; background: transparent; color: #dddddd; }
   .metro-now-tools > button:first-child { width: 57px; border-radius: 999px 5px 5px 999px; }
