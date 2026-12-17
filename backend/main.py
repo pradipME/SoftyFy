@@ -9,6 +9,7 @@ import re
 import secrets
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from flask import Flask, request, jsonify
 from flask_cors import CORS
@@ -28,6 +29,51 @@ CORS(app, resources={r"/*": {"origins": "*"}},
 
 # Initialize YTMusic
 ytmusic = YTMusic()
+
+# Short-lived in-memory cache for search responses. The backend runs on one
+# Termux process behind a Cloudflare tunnel, so avoiding a repeated mobile ->
+# YouTube -> tunnel round-trip is the cheapest speed win available.
+SEARCH_CACHE = {}
+SEARCH_CACHE_LOCK = threading.RLock()
+SEARCH_CACHE_TTL_SECONDS = 5 * 60
+SEARCH_CACHE_MAX_ENTRIES = 128
+
+
+def _search_cache_key(kind: str, query: str, limit: int) -> str:
+    normalized = ''.join(char for char in str(query).casefold() if char.isalnum())
+    return f"{kind}:{limit}:{normalized}"
+
+
+def _search_cache_get(key: str):
+    now = time.time()
+    with SEARCH_CACHE_LOCK:
+        entry = SEARCH_CACHE.get(key)
+        if entry is None:
+            return None
+        expires_at, payload = entry
+        if expires_at <= now:
+            SEARCH_CACHE.pop(key, None)
+            return None
+        return payload
+
+
+def _search_cache_set(key: str, payload: dict) -> None:
+    with SEARCH_CACHE_LOCK:
+        if len(SEARCH_CACHE) >= SEARCH_CACHE_MAX_ENTRIES:
+            oldest_key = min(SEARCH_CACHE, key=lambda item: SEARCH_CACHE[item][0])
+            SEARCH_CACHE.pop(oldest_key, None)
+        SEARCH_CACHE[key] = (time.time() + SEARCH_CACHE_TTL_SECONDS, payload)
+
+
+def _cached_json(payload: dict):
+    """JSON response with edge-cache hints for Cloudflare.
+
+    Cloudflare still needs a Cache Rule for these API paths; these headers make
+    repeated queries cacheable at the edge instead of travelling to the mobile.
+    """
+    response = jsonify(payload)
+    response.headers['Cache-Control'] = 'public, max-age=60, s-maxage=300, stale-while-revalidate=600'
+    return response
 
 # Small, short-lived listening rooms. The backend is run as one Flask process,
 # so keeping this state in memory is enough for the two-person MVP.
@@ -292,6 +338,11 @@ def search():
     if not query:
         return jsonify({"error": "Query parameter 'q' is required"}), 400
 
+    cache_key = _search_cache_key('search', query, limit)
+    cached = _search_cache_get(cache_key)
+    if cached is not None:
+        return _cached_json(cached)
+
     try:
         logger.info(f"Searching for: {query}")
         results = ytmusic.search(query, filter='songs', limit=limit)
@@ -310,7 +361,9 @@ def search():
                 songs.append(formatted)
 
         logger.info(f"Found {len(songs)} songs for query: {query}")
-        return jsonify({"songs": songs})
+        payload = {"songs": songs}
+        _search_cache_set(cache_key, payload)
+        return _cached_json(payload)
 
     except Exception as e:
         logger.error(f"Search error: {e}")
@@ -425,6 +478,38 @@ def parse_duration(duration_str: str) -> int:
         return 0
 
 
+def _thumbnail_items(thumbnails, target_width: int = 320) -> list[dict]:
+    """Keep one thumbnail near the rendered size instead of the largest asset.
+
+    Search rows only need a small image; carrying the full-resolution thumbnail
+    through every result slows the list down on mobile.
+    """
+    if not isinstance(thumbnails, list):
+        return []
+    best = None
+    for item in thumbnails:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get('url') or '').strip()
+        if not url:
+            continue
+        try:
+            width = float(item.get('width') or 0)
+            height = float(item.get('height') or 0)
+        except (TypeError, ValueError):
+            width = height = 0
+        score = abs(max(width, height) - target_width)
+        if best is None or score < best[0]:
+            best = (score, {**item, 'url': url})
+    return [best[1]] if best else []
+
+
+def _thumbnail_url(thumbnails, video_id: str = '', target_width: int = 320) -> str:
+    fallback = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg" if video_id else ''
+    items = _thumbnail_items(thumbnails, target_width)
+    return items[0]['url'] if items else fallback
+
+
 def format_song_item(item: dict, video_id: str, artist_fallback: str = '') -> dict | None:
     """Format a song item from various YTMusic responses."""
     if item.get('resultType') and item.get('resultType') != 'song':
@@ -434,7 +519,7 @@ def format_song_item(item: dict, video_id: str, artist_fallback: str = '') -> di
         return None
 
     thumbnails = item.get('thumbnails', [])
-    thumb_url = thumbnails[-1]['url'] if thumbnails else f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    thumb_url = _thumbnail_url(thumbnails, video_id)
 
     duration_text = str(item.get('duration') or item.get('length') or '0:00')
     duration_sec = item.get('duration_seconds') or item.get('durationSec') or parse_duration(duration_text)
@@ -883,6 +968,46 @@ def get_radio(video_id: str):
         return jsonify({"error": str(e)}), 500
 
 
+def _artist_candidate_from_item(item: dict, query: str) -> dict | None:
+    linked_artists = item.get('artists') or []
+    primary_artist = linked_artists[0] if linked_artists and isinstance(linked_artists[0], dict) else {}
+    artist_name = item.get('artist') or item.get('name') or item.get('title') or primary_artist.get('name')
+    browse_id = item.get('browseId') or item.get('id') or primary_artist.get('id')
+    if not artist_name or not browse_id:
+        return None
+    return {
+        "browseId": browse_id,
+        "name": artist_name,
+        "subscribers": item.get('subscribers', ''),
+        "thumbnails": _thumbnail_items(item.get('thumbnails', [])),
+        "_score": _artist_match_score(query, artist_name),
+    }
+
+
+def _fetch_artist_candidates(query: str, limit: int) -> list[dict]:
+    # Separate session: requests.Session is not guaranteed thread-safe.
+    results = YTMusic().search(query, filter='artists', limit=max(limit * 2, 10))
+    candidates = []
+    for item in results:
+        candidate = _artist_candidate_from_item(item, query)
+        if candidate:
+            candidates.append(candidate)
+    return candidates
+
+
+def _fetch_song_enrichment(query: str, limit: int) -> dict[str, dict]:
+    results = YTMusic().search(query, filter='songs', limit=max(limit * 2, 20))
+    enriched = {}
+    for item in results:
+        video_id = item.get('videoId')
+        if not video_id:
+            continue
+        formatted = format_song_item(item, video_id)
+        if formatted and formatted.get('artist') != 'Unknown Artist':
+            enriched[video_id] = formatted
+    return enriched
+
+
 @app.route('/search-all')
 def search_all():
     """Search all types: songs, artists, albums, playlists"""
@@ -892,9 +1017,14 @@ def search_all():
         
         if not query:
             return jsonify({"error": "Query parameter 'q' is required"}), 400
-        
+
+        cache_key = _search_cache_key('search-all', query, limit)
+        cached = _search_cache_get(cache_key)
+        if cached is not None:
+            return _cached_json(cached)
+
         logger.info(f"Searching all for: {query}")
-        results = ytmusic.search(query, filter=None, limit=limit * 4)
+        results = ytmusic.search(query, filter=None, limit=max(limit * 2, 20))
         
         songs = []
         artists = []
@@ -913,20 +1043,9 @@ def search_all():
                     if formatted:
                         songs.append(formatted)
             elif rtype == 'artist':
-                linked_artists = item.get('artists') or []
-                primary_artist = linked_artists[0] if linked_artists and isinstance(linked_artists[0], dict) else {}
-                artist_name = item.get('artist') or item.get('name') or item.get('title') or primary_artist.get('name')
-                browse_id = item.get('browseId') or item.get('id') or primary_artist.get('id')
-                if not artist_name or not browse_id:
-                    continue
-
-                artist_candidates.append({
-                    "browseId": browse_id,
-                    "name": artist_name,
-                    "subscribers": item.get('subscribers', ''),
-                    "thumbnails": item.get('thumbnails', []),
-                    "_score": _artist_match_score(query, artist_name),
-                })
+                candidate = _artist_candidate_from_item(item, query)
+                if candidate:
+                    artist_candidates.append(candidate)
                 
             elif rtype == 'album':
                 albums.append({
@@ -935,7 +1054,7 @@ def search_all():
                     "artists": item.get('artists', []),
                     "year": item.get('year', ''),
                     "type": item.get('type', 'Album'),
-                    "thumbnails": item.get('thumbnails', []),
+                    "thumbnails": _thumbnail_items(item.get('thumbnails', [])),
                 })
                 
             elif rtype == 'playlist':
@@ -943,31 +1062,39 @@ def search_all():
                     "browseId": item.get('browseId'),
                     "title": item.get('title', 'Unknown Playlist'),
                     "author": item.get('author', ''),
-                    "thumbnails": item.get('thumbnails', []),
+                    "thumbnails": _thumbnail_items(item.get('thumbnails', [])),
                 })
         
-        # If a broad search did not return a close artist match, ask the artist
-        # index directly. This catches common phonetic misspellings such as
-        # "Sidhe Maut" while keeping unrelated artist profiles out of results.
+        # Both fixes are independent of the broad result: run them together so
+        # the tunnel/YouTube latency is paid once instead of twice.
         close_candidates = [candidate for candidate in artist_candidates if candidate['_score'] >= 0.60]
-        if not close_candidates and len(normalized_query) > 2:
-            try:
-                artist_results = ytmusic.search(query, filter='artists', limit=max(limit * 2, 10))
-                for item in artist_results:
-                    linked_artists = item.get('artists') or []
-                    primary_artist = linked_artists[0] if linked_artists and isinstance(linked_artists[0], dict) else {}
-                    artist_name = item.get('artist') or item.get('name') or item.get('title') or primary_artist.get('name')
-                    browse_id = item.get('browseId') or item.get('id') or primary_artist.get('id')
-                    if artist_name and browse_id:
-                        artist_candidates.append({
-                            "browseId": browse_id,
-                            "name": artist_name,
-                            "subscribers": item.get('subscribers', ''),
-                            "thumbnails": item.get('thumbnails', []),
-                            "_score": _artist_match_score(query, artist_name),
-                        })
-            except Exception as e:
-                logger.warning(f"Artist-only search fallback failed for {query}: {e}")
+        needs_artist_fallback = not close_candidates and len(normalized_query) > 2
+        needs_song_enrichment = (
+            len(normalized_query) >= 3
+            and any(song.get('artist') == 'Unknown Artist' for song in songs)
+        )
+
+        if needs_artist_fallback or needs_song_enrichment:
+            futures = {}
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                if needs_artist_fallback:
+                    futures['artist'] = pool.submit(_fetch_artist_candidates, query, limit)
+                if needs_song_enrichment:
+                    futures['songs'] = pool.submit(_fetch_song_enrichment, query, limit)
+
+                for name, future in futures.items():
+                    try:
+                        result = future.result()
+                    except Exception as e:
+                        logger.warning(f"Search {name} fallback failed for {query}: {e}")
+                        continue
+                    if name == 'artist':
+                        artist_candidates.extend(result)
+                    else:
+                        for index, song in enumerate(songs):
+                            enriched = result.get(song.get('videoId'))
+                            if song.get('artist') == 'Unknown Artist' and enriched:
+                                songs[index] = enriched
 
         artist_candidates.sort(key=lambda candidate: candidate['_score'], reverse=True)
         best_artist_score = artist_candidates[0]['_score'] if artist_candidates else 0.0
@@ -982,31 +1109,14 @@ def search_all():
             if len(artists) >= min(limit, 5):
                 break
 
-        # Broad unfiltered search results sometimes omit linked artist objects.
-        # One filtered songs lookup fills those names by matching stable video IDs.
-        if len(normalized_query) >= 3 and any(song.get('artist') == 'Unknown Artist' for song in songs):
-            try:
-                song_results = ytmusic.search(query, filter='songs', limit=max(limit * 4, 20))
-                enriched_by_id = {}
-                for item in song_results:
-                    video_id = item.get('videoId')
-                    if video_id:
-                        formatted = format_song_item(item, video_id)
-                        if formatted and formatted.get('artist') != 'Unknown Artist':
-                            enriched_by_id[video_id] = formatted
-                for index, song in enumerate(songs):
-                    enriched = enriched_by_id.get(song.get('videoId'))
-                    if song.get('artist') == 'Unknown Artist' and enriched:
-                        songs[index] = enriched
-            except Exception as e:
-                logger.warning(f"Song artist enrichment failed for {query}: {e}")
-
-        return jsonify({
+        payload = {
             "songs": songs[:limit],
             "artists": artists[:min(limit, 5)],
             "albums": albums[:limit],
             "playlists": playlists[:limit],
-        })
+        }
+        _search_cache_set(cache_key, payload)
+        return _cached_json(payload)
         
     except Exception as e:
         logger.error(f"Search-all error: {e}")

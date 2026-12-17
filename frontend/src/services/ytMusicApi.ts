@@ -346,6 +346,41 @@ export async function getRadio(videoId: string): Promise<Song[]> {
   return mapYTSongsToSongs(data.tracks);
 }
 
+const SEARCH_RESULT_CACHE = new Map<string, { expiresAt: number; value: YTSearchAllResponse }>();
+const SEARCH_RESULT_TTL_MS = 5 * 60 * 1000;
+const SEARCH_RESULT_MAX_ENTRIES = 64;
+
+function searchCacheKey(query: string, limit: number): string {
+  const normalized = query.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  return `${limit}:${normalized}`;
+}
+
+/**
+ * Client-side search cache with stale-while-revalidate. A cached response is
+ * returned instantly; a background refresh keeps it warm for the next query.
+ */
 export async function searchAll(query: string, limit = 10, signal?: AbortSignal): Promise<YTSearchAllResponse> {
-  return fetchCatalog(buildUrl(API_ENDPOINTS.searchAll, { q: query, limit }), 'Search', signal);
+  const key = searchCacheKey(query, limit);
+  const cached = SEARCH_RESULT_CACHE.get(key);
+  const url = buildUrl(API_ENDPOINTS.searchAll, { q: query, limit });
+
+  const fetchFresh = () => fetchCatalog<YTSearchAllResponse>(url, 'Search', signal)
+    .then((value) => {
+      if (SEARCH_RESULT_CACHE.size >= SEARCH_RESULT_MAX_ENTRIES) {
+        const oldest = SEARCH_RESULT_CACHE.keys().next().value as string | undefined;
+        if (oldest) SEARCH_RESULT_CACHE.delete(oldest);
+      }
+      SEARCH_RESULT_CACHE.delete(key);
+      SEARCH_RESULT_CACHE.set(key, { expiresAt: Date.now() + SEARCH_RESULT_TTL_MS, value });
+      return value;
+    });
+
+  if (!cached) return fetchFresh();
+
+  if (cached.expiresAt <= Date.now()) {
+    void fetchFresh().catch(() => { /* Keep serving stale data if refresh fails. */ });
+    return cached.value;
+  }
+
+  return cached.value;
 }

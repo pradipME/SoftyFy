@@ -216,7 +216,7 @@ export function SearchPage() {
           setError('Search could not finish. Check your connection and try again.')
         })
         .finally(() => { if (!cancelled) setLoading(false) })
-    }, 320)
+    }, 180)
 
     return () => {
       cancelled = true
