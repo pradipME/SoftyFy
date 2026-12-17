@@ -69,7 +69,7 @@ export interface PlayerApi {
     song: Song,
     queue: Song[],
     mode?: PlaybackQueueMode,
-    options?: { startAt?: number | null; autoplay?: boolean },
+    options?: { startAt?: number | null; autoplay?: boolean; forceQueue?: boolean },
   ) => void
   /** Increments whenever the user selects a song via `playSong`. */
   selectionEpoch: number
@@ -479,7 +479,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     song: Song,
     queue: Song[],
     mode: PlaybackQueueMode = 'sequential',
-    options?: { startAt?: number | null; autoplay?: boolean },
+    options?: { startAt?: number | null; autoplay?: boolean; forceQueue?: boolean },
   ) => {
     const current = currentSongOf(stateRef.current)
     const modeChanged = playbackQueueModeRef.current !== mode
@@ -494,7 +494,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
 
     // Same already-resolved song: just resume/toggle via PLAY.
-    if (current?.id === song.id && current.audioSrc) {
+    if (!options?.forceQueue && current?.id === song.id && current.audioSrc) {
       if (options?.startAt !== undefined && options.startAt !== null) {
         const target = clamp(options.startAt, 0, Math.max(0, stateRef.current.duration))
         seekTo(target)
@@ -507,7 +507,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       return
     }
     // Same unresolved song already loading: avoid restarting resolution.
-    if (current?.id === song.id && !current.audioSrc && stateRef.current.status === 'loading') {
+    if (!options?.forceQueue && current?.id === song.id && !current.audioSrc && stateRef.current.status === 'loading') {
       if (options?.autoplay !== undefined) {
         dispatch({ type: 'SET_PLAY_INTENT_AUTOPLAY', autoplay: options.autoplay })
       }

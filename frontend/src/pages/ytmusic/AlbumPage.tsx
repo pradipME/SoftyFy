@@ -99,7 +99,9 @@ export function AlbumPage() {
         playQueue[swapIndex] = current
       }
     }
-    playSong(playQueue[0], playQueue)
+    // Re-select even if this album's first track is already playing, so the
+    // full album queue replaces whatever queue was active before.
+    playSong(playQueue[0], playQueue, 'sequential', { forceQueue: true })
   }
 
   if (loading) {
@@ -173,6 +175,8 @@ export function AlbumPage() {
               <button
                 type="button"
                 onClick={() => handlePlayAll(tracks)}
+                disabled={tracks.length === 0}
+                aria-label="Play this album from the first track"
                 className="flex items-center gap-2 px-6 py-3 bg-accent text-accent-fg font-medium rounded-full transition-colors hover:bg-accent/90"
               >
                 <PlayIcon className="w-5 h-5" aria-hidden="true" />
@@ -207,14 +211,6 @@ export function AlbumPage() {
               <h2 id="tracklist">All tracks</h2>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => handlePlayAll(tracks)}
-            className="flex items-center gap-2 px-4 py-2 border border-white/10 bg-white/[0.025] text-sm transition-colors hover:border-accent/40 hover:bg-white/[0.05]"
-          >
-            <PlayIcon className="w-4 h-4" aria-hidden="true" />
-            <span>Play all</span>
-          </button>
         </div>
         <div className="sonic-song-list">
           <div className="sonic-track-head" aria-hidden="true">
