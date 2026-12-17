@@ -639,8 +639,8 @@
   .sonic-feature-art { min-height: 190px; }
   .sonic-section-head h2 { font-size: 25px; }
   .sonic-section-head { margin-bottom: 14px; }
-  .sonic-now-art-frame { width: min(64vw, 300px); }
-  .sonic-now-playing-inner { gap: 15px; }
+  .sonic-now-art-frame { width: min(68vw, 290px, 32dvh); }
+  .sonic-now-playing-inner { gap: 10px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
