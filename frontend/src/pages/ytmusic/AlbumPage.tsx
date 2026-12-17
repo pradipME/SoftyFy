@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { getAlbum, getStreamVariants } from '../../services/ytMusicApi'
+import { getAlbum } from '../../services/ytMusicApi'
 import { usePlayer } from '../../context/PlayerContext'
 import type { Song } from '../../types/song'
 import { SongRow } from '../../components/song/SongRow'
@@ -85,18 +85,20 @@ export function AlbumPage() {
     source: 'youtube',
   })
 
-  const handlePlayAll = async (songs: Song[]) => {
-    // Resolve stream URLs for songs that don't have audioSrc
-    const playQueue = await Promise.all(songs.map(async (song) => {
-      if (song.audioSrc || !song.videoId) return song
-      try {
-        const streams = await getStreamVariants(song.videoId!)
-        return { ...song, audioSrc: streams.high, audioSrcLQ: streams.low }
-      } catch (e) {
-        console.error(`Failed to get stream for ${song.videoId}`, e)
-        return song
+  const handlePlayAll = (songs: Song[], shuffle = false) => {
+    if (songs.length === 0) return
+
+    // Keep tracks unresolved in the queue. PlayerContext resolves the selected
+    // song and warms only the next one, avoiding a burst of /get-stream calls.
+    const playQueue = [...songs]
+    if (shuffle) {
+      for (let index = playQueue.length - 1; index > 0; index -= 1) {
+        const swapIndex = Math.floor(Math.random() * (index + 1))
+        const current = playQueue[index]
+        playQueue[index] = playQueue[swapIndex]
+        playQueue[swapIndex] = current
       }
-    }))
+    }
     playSong(playQueue[0], playQueue)
   }
 
@@ -178,6 +180,7 @@ export function AlbumPage() {
               </button>
               <button
                 type="button"
+                onClick={() => handlePlayAll(tracks, true)}
                 className="flex items-center gap-2 px-6 py-3 border border-white/10 bg-white/[0.025] text-fg font-medium rounded-full transition-colors hover:border-accent/40 hover:bg-white/[0.05]"
               >
                 <ShuffleIcon className="w-5 h-5" aria-hidden="true" />
