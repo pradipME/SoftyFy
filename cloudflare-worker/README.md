@@ -57,4 +57,5 @@ First call shows `MISS`. That means the edge cache is working.
 ## What is cached
 
 Only `GET /search` and `GET /search-all`, for 5 minutes, with the full query
-string in the cache key. Streaming and radio requests pass straight through.
+string in the cache key. Streaming, radio, and all non-GET requests (rooms use
+`POST` and `DELETE`) pass straight through to the Flask backend.

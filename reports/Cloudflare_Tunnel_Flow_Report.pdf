@@ -1,0 +1,367 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R 10 0 R 12 0 R 14 0 R 16 0 R] /Count 6 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 4587 >>
+stream
+q
+0.043 0.059 0.071 rg
+0 800 595 42 re f
+Q
+q
+0.13 0.77 0.37 rg
+0 800 595 3 re f
+Q
+BT /F2 13 Tf 1 1 1 rg 48 812 Td (SoftyFy - Cloudflare Tunnel & Free Edge Cache Flow Report) Tj ET
+BT /F2 18 Tf 1.0 1.0 1.0 rg 48 766 Td (SoftyFy - Cloudflare Tunnel & Free Edge Cache Flow Report) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 734 Td (Date: 17 December 2026) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 720.8 Td (Project: SoftyFy) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 707.6 Td (Branch: main) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 694.4 Td (Final commit: 6524669 - perf: cache search responses and add free edge cache worker) Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 675.1999999999998 m 547 675.1999999999998 l S Q
+BT /F2 13 Tf 0.05 0.42 0.34 rg 48 657.2 Td (1. Objective) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 629.2 Td (- Make song search and fetching as fast as practically possible.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 616.0 Td (- Avoid repeated mobile -> tunnel -> YouTube round-trips.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 602.8 Td (- Keep the frontend API URL stable even though a TryCloudflare quick tunnel URL changes on) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 589.6 Td (  every restart.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 576.4 Td (- Do everything on the free plan - no domain purchase, no paid Cloudflare plan.) Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 557.1999999999996 m 547 557.1999999999996 l S Q
+BT /F2 13 Tf 0.05 0.42 0.34 rg 48 539.2 Td (2. Architecture before the work) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 511.2 Td (| Layer | Location | Role |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 500.4 Td (| Frontend | Render | React app, VITE_API_BASE points to the backend URL |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 489.6 Td (| Backend | Termux on mobile | Flask + ytmusicapi + yt-dlp, listens on 127.0.0.1:5000 |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 478.8 Td (| Tunnel | Cloudflare quick tunnel | Exposes phone backend as random https://xxxx.trycloudflare.com |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 468.0 Td (| Upstream | YouTube Music | Metadata search and audio stream extraction |) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 451.2 Td (Request flow:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 432.0 Td (Phone browser -> Render frontend -> Cloudflare tunnel -> Termux backend -> YouTube) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 420.6 Td (-> backend -> tunnel -> Render -> phone) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 403.2 Td (Cold search had to complete this full path. Repeat search also paid the same round-trip because) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 390.0 Td (nothing was cached at the edge.) Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 370.7999999999996 m 547 370.7999999999996 l S Q
+BT /F2 13 Tf 0.05 0.42 0.34 rg 48 352.8 Td (3. Problems identified) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 324.8 Td (Search path) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 300.8 Td (- Debounce was 320 ms before a request was sent.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 287.6 Td (- /search-all used limit * 4 results.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 274.4 Td (- Artist fallback and song-artist enrichment ran sequentially.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 261.2 Td (- No search cache existed on backend, frontend, or edge.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 248.0 Td (- Full-resolution thumbnails \(thumbnails[-1]\) were shipped in every result row.) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 228.8 Td (Playback path) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 204.8 Td (- /get-stream ran yt-dlp.extract_info on every lookup.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 191.6 Td (- Frontend stream URL cache was in-memory only, 15 minutes, lost on reload.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 178.4 Td (- /radio fired together with play, sharing mobile bandwidth with stream lookup.) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 159.2 Td (Infrastructure path) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 135.2 Td (- TryCloudflare quick tunnel URL changes on restart, so the Render environment variable had) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 122.0 Td (  to be edited each time.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 108.8 Td (- Quick tunnel uses a Cloudflare-owned zone, so Cache Rules / DNS / WAF are not available.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 95.6 Td (- Origin Cache-Control alone does not reliably cache dynamic API paths on a quick tunnel;) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 82.4 Td (  cf-cache-status stays DYNAMIC.) Tj ET
+BT /F1 8 Tf 0.45 0.48 0.50 rg 48 34 Td (Generated 17 Dec 2026 | Page 1 of 6) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 4368 >>
+stream
+q
+0.043 0.059 0.071 rg
+0 800 595 42 re f
+Q
+q
+0.13 0.77 0.37 rg
+0 800 595 3 re f
+Q
+BT /F2 13 Tf 1 1 1 rg 48 812 Td (SoftyFy - Cloudflare Tunnel & Free Edge Cache Flow Report \(cont.\)) Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 766 m 547 766 l S Q
+BT /F2 13 Tf 0.05 0.42 0.34 rg 48 748 Td (4. Phase 1 code changes \(already pushed\)) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 720 Td (backend/main.py) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 696 Td (- Added SEARCH_CACHE, a 5-minute TTL in-memory cache with a max of 128 entries.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 682.8 Td (- Added _search_cache_key, _search_cache_get, _search_cache_set.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 669.6 Td (- Added _cached_json with:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 650.4 Td (Cache-Control: public, max-age=60, s-maxage=300, stale-while-revalidate=600) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 633.0 Td (- Cached /search and /search-all responses.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 619.8 Td (- Added _thumbnail_items / _thumbnail_url to pick a thumbnail near 320px instead of the) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 606.6 Td (  largest asset.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 593.4 Td (- Added _fetch_artist_candidates and _fetch_song_enrichment.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 580.2 Td (- Both fallbacks now run in parallel with ThreadPoolExecutor\(max_workers=2\).) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 567.0 Td (- Broad search limit reduced from limit * 4 to max\(limit * 2, 20\).) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 547.8 Td (Frontend) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 523.8 Td (- src/services/ytMusicApi.ts: added a 5-minute Map cache with stale-while-revalidate for) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 510.6 Td (  searchAll.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 497.4 Td (- src/pages/Search.tsx: debounce reduced from 320 ms to 180 ms.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 484.2 Td (- index.html: added <link rel="preconnect" href="https://i.ytimg.com" crossorigin />.) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 465.0 Td (Verification done at this stage) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 441.0 Td (- python -m py_compile main.py passed.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 427.8 Td (- npm run build passed.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 414.6 Td (- Local /search-all called twice: first hit YouTube, second served from cache with the new) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 401.4 Td (  headers.) Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 382.1999999999997 m 547 382.1999999999997 l S Q
+BT /F2 13 Tf 0.05 0.42 0.34 rg 48 364.2 Td (5. Why a normal Cloudflare Cache Rule was rejected) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 336.2 Td (A paid/named tunnel with an owned domain would allow Cache Rules. The user explicitly chose no) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 323.0 Td (domain and 100% free, so the following were ruled out:) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 303.8 Td (- Named tunnel + custom domain - needs a paid domain.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 290.6 Td (- Cloudflare dashboard Cache Rule on trycloudflare.com - impossible, zone is not owned.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 277.4 Td (- Page Rules on quick tunnel - not available.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 258.2 Td (A free alternative was required that still gives:) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 239.0 Td (- a stable public URL,) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 225.8 Td (- edge caching,) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 212.6 Td (- automatic handling of changing tunnel URLs.) Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 193.3999999999998 m 547 193.3999999999998 l S Q
+BT /F2 13 Tf 0.05 0.42 0.34 rg 48 175.4 Td (6. Chosen solution - Cloudflare Worker + KV + TryCloudflare) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 147.4 Td (Stable entry point) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 123.4 Td (https://softyfy-search.newapple10300.workers.dev) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 106.0 Td (Render was set once:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 86.8 Td (VITE_API_BASE=https://softyfy-search.newapple10300.workers.dev) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 69.4 Td (This URL never changes. The frontend no longer cares what the tunnel URL is.) Tj ET
+BT /F1 8 Tf 0.45 0.48 0.50 rg 48 34 Td (Generated 17 Dec 2026 | Page 2 of 6) Tj ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 11 0 R >>
+endobj
+11 0 obj
+<< /Length 4549 >>
+stream
+q
+0.043 0.059 0.071 rg
+0 800 595 42 re f
+Q
+q
+0.13 0.77 0.37 rg
+0 800 595 3 re f
+Q
+BT /F2 13 Tf 1 1 1 rg 48 812 Td (SoftyFy - Cloudflare Tunnel & Free Edge Cache Flow Report \(cont.\)) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 766 Td (Worker behaviour) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 742 Td (- Accepts GET /search and GET /search-all.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 728.8 Td (- Forwards to the current origin stored in KV.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 715.6 Td (- Caches successful responses in the Cloudflare Cache API for 300 seconds.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 702.4 Td (- Cache key includes the full URL, query string, and a GENERATION value.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 689.2 Td (- Returns x-softyfy-cache: MISS or HIT for verification.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 676.0 Td (- Adds CORS headers for Render -> workers.dev requests.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 662.8 Td (- Handles OPTIONS preflight.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 649.6 Td (- Non-GET requests \(POST / DELETE used by rooms, and HEAD\) are passed straight through; only) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 636.4 Td (  GET searches are cached.) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 617.2 Td (Protected origin update endpoint) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 593.2 Td (GET /__set_origin?token=...&origin=https://xxxx.trycloudflare.com) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 575.8 Td (- Validates SET_ORIGIN_TOKEN.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 562.6 Td (- Validates that origin matches *.trycloudflare.com.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 549.4 Td (- Writes ORIGIN to KV.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 536.2 Td (- Increments GENERATION, which invalidates old cached entries.) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 517.0 Td (KV bindings) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 493.0 Td (| Type | Name | Purpose |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 482.2 Td (| KV namespace | SOFTYFY_KV | Stores ORIGIN and GENERATION |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 471.4 Td (| Secret | SET_ORIGIN_TOKEN | Protects /__set_origin |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 460.6 Td (| Variable | ORIGIN | Fallback origin \(must be single-line, no trailing slash\) |) Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 443.7999999999994 m 547 443.7999999999994 l S Q
+BT /F2 13 Tf 0.05 0.42 0.34 rg 48 425.8 Td (7. Cloudflare dashboard steps performed) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 397.8 Td (1. Created a free Cloudflare account.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 384.6 Td (2. Workers & Pages -> Create application -> Worker -> Start with Hello World.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 371.4 Td (3. Worker name: softyfy-search.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 358.2 Td (4. Replaced template code with cloudflare-worker/search-cache.worker.js and deployed.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 345.0 Td (5. Created KV namespace softyfy-kv.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 331.8 Td (6. Bound it to the Worker as SOFTYFY_KV.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 318.6 Td (7. Added secret SET_ORIGIN_TOKEN.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 305.4 Td (8. Added variable ORIGIN.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 292.2 Td (9. Ignored the wrangler.jsonc / wrangler.toml sync notice - deployment was done from the) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 279.0 Td (dashboard, not the CLI.) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 259.8 Td (Important correction during setup) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 235.8 Td (The first ORIGIN value contained a line break:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 216.6 Td (https://regional-msg-organic-combi) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 205.2 Td () Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 193.8 Td (ned.trycloudflare.com) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 176.4 Td (It was corrected to one line:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 157.2 Td (https://regional-msg-organic-combined.trycloudflare.com) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 139.8 Td (Later, the final working origin became:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 120.6 Td (https://twisted-prospect-ranch-caught.trycloudflare.com) Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 103.19999999999949 m 547 103.19999999999949 l S Q
+BT /F2 13 Tf 0.05 0.42 0.34 rg 48 85.2 Td (8. Termux setup and fixes) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 57.2 Td (Backend) Tj ET
+BT /F1 8 Tf 0.45 0.48 0.50 rg 48 34 Td (Generated 17 Dec 2026 | Page 3 of 6) Tj ET
+endstream
+endobj
+12 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 13 0 R >>
+endobj
+13 0 obj
+<< /Length 4447 >>
+stream
+q
+0.043 0.059 0.071 rg
+0 800 595 42 re f
+Q
+q
+0.13 0.77 0.37 rg
+0 800 595 3 re f
+Q
+BT /F2 13 Tf 1 1 1 rg 48 812 Td (SoftyFy - Cloudflare Tunnel & Free Edge Cache Flow Report \(cont.\)) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 766 Td (cd "$HOME/SoftyFy/backend" && python main.py) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 748.6 Td (Health check:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 729.4 Td (curl -s http://127.0.0.1:5000/health) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 712.0 Td (Cloudflared) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 688.0 Td (The pre-downloaded binary cloudflared-Linux-arm64 failed with:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 668.8 Td (lookup api.trycloudflare.com on [::1]:53: read udp ... connection refused) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 651.4 Td (Cause: it used Android system DNS at [::1]:53, not the Termux resolver file.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 632.2 Td (Fix applied:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 613.0 Td (rm -f "$PREFIX/etc/resolv.conf") Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 601.6 Td (printf "nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n" > "$PREFIX/etc/resolv.conf") Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 590.2 Td (ping -c 1 api.trycloudflare.com) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 572.8 Td (Then installed the Termux-package cloudflared:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 553.6 Td (pkg install -y cloudflared) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 542.2 Td (cloudflared tunnel --url http://127.0.0.1:5000) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 524.8 Td (Note: a space in http://127.0.0.1: 5000 was also corrected to http://127.0.0.1:5000.) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 505.6 Td (Final tunnel URL) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 481.6 Td (https://twisted-prospect-ranch-caught.trycloudflare.com) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 464.2 Td (Pushed to the Worker:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 445.0 Td (curl -fsS --get "https://softyfy-search.newapple10300.workers.dev/__set_origin" \\) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 433.6 Td (--data-urlencode "token=softyfy_8f3a9c2e7b14d6a0c5e91f7b2d4a6c83" \\) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 422.2 Td (--data-urlencode "origin=https://twisted-prospect-ranch-caught.trycloudflare.com") Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 404.80000000000007 m 547 404.80000000000007 l S Q
+BT /F2 13 Tf 0.05 0.42 0.34 rg 48 386.8 Td (9. Verification and results) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 358.8 Td (Test command \(GET, not HEAD\):) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 339.6 Td (curl -s -D - -o /dev/null \\) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 328.2 Td ("https://softyfy-search.newapple10300.workers.dev/search-all?q=arjit%20singh&limit=10" \\) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 316.8 Td (| grep -i x-softyfy-cache) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 299.4 Td (Results:) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 280.2 Td (| Request | Header |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 269.4 Td (| First request | x-softyfy-cache: MISS |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 258.6 Td (| Second identical request | x-softyfy-cache: HIT |) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 241.8 Td (Important notes:) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 222.6 Td (- A warm cache can show HIT on the first test because the same query was tested earlier. Use) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 209.4 Td (  a new query, or re-run /__set_origin to bump GENERATION, for a clean MISS/HIT check.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 196.2 Td (- curl -I sends HEAD and returns 405; use curl -s -D - -o /dev/null instead.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 183.0 Td (- The Render environment value had a trailing slash at one point. It was removed because) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 169.8 Td (  API_BASE + '/search-all' would become //search-all, breaking both routing and cache) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 156.6 Td (  matching.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 137.4 Td (Final verification:) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 118.2 Td (- npm run build passed after final source changes.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 105.0 Td (- git status --short was clean after commit.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 91.8 Td (- git push origin main succeeded: eb91f7d..6524669.) Tj ET
+BT /F1 8 Tf 0.45 0.48 0.50 rg 48 34 Td (Generated 17 Dec 2026 | Page 4 of 6) Tj ET
+endstream
+endobj
+14 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 15 0 R >>
+endobj
+15 0 obj
+<< /Length 4787 >>
+stream
+q
+0.043 0.059 0.071 rg
+0 800 595 42 re f
+Q
+q
+0.13 0.77 0.37 rg
+0 800 595 3 re f
+Q
+BT /F2 13 Tf 1 1 1 rg 48 812 Td (SoftyFy - Cloudflare Tunnel & Free Edge Cache Flow Report \(cont.\)) Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 766 m 547 766 l S Q
+BT /F2 13 Tf 0.05 0.42 0.34 rg 48 748 Td (10. Final state and runbook) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 720 Td (Files added or changed) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 696 Td (| File | Change |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 685.2 Td (| backend/main.py | Search TTL cache, parallel fallbacks, smaller thumbnails, cache headers |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 674.4 Td (| frontend/index.html | Preconnect to i.ytimg.com |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 663.6 Td (| frontend/src/pages/Search.tsx | Debounce 320 ms -> 180 ms |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 652.8 Td (| frontend/src/services/ytMusicApi.ts | Client search cache with stale-while-revalidate |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 642.0 Td (| cloudflare-worker/search-cache.worker.js | Free edge cache Worker |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 631.2 Td (| cloudflare-worker/start-tunnel.sh | Auto origin update on tunnel restart |) Tj ET
+BT /F3 7.4 Tf 0.16 0.19 0.22 rg 48 620.4 Td (| cloudflare-worker/README.md | Setup and verification guide |) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 603.6 Td (Standard restart procedure) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 579.6 Td (Session 1 - backend:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 560.4 Td (pkill -f "main.py") Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 549.0 Td (cd "$HOME/SoftyFy" && git pull) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 537.6 Td (cd "$HOME/SoftyFy/backend" && python main.py) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 520.2 Td (Session 2 - tunnel:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 501.0 Td (export WORKER_URL="https://softyfy-search.newapple10300.workers.dev") Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 489.6 Td (export SET_ORIGIN_TOKEN="softyfy_8f3a9c2e7b14d6a0c5e91f7b2d4a6c83") Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 478.2 Td (bash "$HOME/SoftyFy/cloudflare-worker/start-tunnel.sh") Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 460.8 Td (The script finds the new tunnel URL, calls /__set_origin, bumps GENERATION, and keeps the) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 447.6 Td (frontend URL unchanged.) Tj ET
+BT /F2 11 Tf 0.1 0.31 0.45 rg 48 428.4 Td (If DNS error returns after phone reboot) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 404.4 Td (Reapply:) Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 385.2 Td (rm -f "$PREFIX/etc/resolv.conf") Tj ET
+BT /F3 8.0 Tf 0.05 0.24 0.19 rg 48 373.8 Td (printf "nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n" > "$PREFIX/etc/resolv.conf") Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 356.4 Td (Then start the tunnel again.) Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 337.20000000000056 m 547 337.20000000000056 l S Q
+BT /F2 13 Tf 0.05 0.42 0.34 rg 48 319.2 Td (11. Known limits and future work) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 291.2 Td (- The first cold search still depends on the phone reaching YouTube. It cannot be 0 ms.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 278.0 Td (- The true maximum would require moving the backend off the phone \(same region as the edge /) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 264.8 Td (  Render\) or a named tunnel with a paid domain and edge cache rules.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 251.6 Td (- Suggested future phases:) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 238.4 Td (- Backend stream URL cache and prefetch of next 1-2 songs.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 225.2 Td (- Defer /radio until playback has started.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 212.0 Td (- Earlier next-song warm-up \(10 s -> 4-5 s\).) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 198.8 Td (- Threaded Gunicorn and yt-dlp tuning.) Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 179.60000000000065 m 547 179.60000000000065 l S Q
+BT /F2 13 Tf 0.05 0.42 0.34 rg 48 161.6 Td (12. Operational lessons) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 133.6 Td (- In a shell, one line means one command; use && or a new line.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 120.4 Td (- ls is letter L + s, not digit 1 + s.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 107.2 Td (- Copy URLs with no spaces, no line breaks, and no trailing slash.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 94.0 Td (- Keep the tunnel tab open; closing it changes the URL on restart.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 80.8 Td (- Use GET with header dump for cache tests; room POST/DELETE calls pass through to Flask.) Tj ET
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 67.6 Td (- Only one backend and one tunnel should run at a time.) Tj ET
+BT /F1 8 Tf 0.45 0.48 0.50 rg 48 34 Td (Generated 17 Dec 2026 | Page 5 of 6) Tj ET
+endstream
+endobj
+16 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 17 0 R >>
+endobj
+17 0 obj
+<< /Length 385 >>
+stream
+q
+0.043 0.059 0.071 rg
+0 800 595 42 re f
+Q
+q
+0.13 0.77 0.37 rg
+0 800 595 3 re f
+Q
+BT /F2 13 Tf 1 1 1 rg 48 812 Td (SoftyFy - Cloudflare Tunnel & Free Edge Cache Flow Report \(cont.\)) Tj ET
+q 0.75 0.79 0.81 RG 0.8 w 48 766 m 547 766 l S Q
+BT /F1 9.4 Tf 0.12 0.14 0.16 rg 48 748 Td (End of report) Tj ET
+BT /F1 8 Tf 0.45 0.48 0.50 rg 48 34 Td (Generated 17 Dec 2026 | Page 6 of 6) Tj ET
+endstream
+endobj
+xref
+0 18
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000155 00000 n 
+0000000225 00000 n 
+0000000300 00000 n 
+0000000368 00000 n 
+0000000514 00000 n 
+0000005153 00000 n 
+0000005299 00000 n 
+0000009719 00000 n 
+0000009867 00000 n 
+0000014469 00000 n 
+0000014617 00000 n 
+0000019117 00000 n 
+0000019265 00000 n 
+0000024105 00000 n 
+0000024253 00000 n 
+trailer
+<< /Size 18 /Root 1 0 R >>
+startxref
+24690
+%%EOF

@@ -12,7 +12,7 @@ const CACHE_TTL_SECONDS = 300;
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, ngrok-skip-browser-warning',
   'Access-Control-Max-Age': '86400',
 };
@@ -70,10 +70,6 @@ export default {
       );
     }
 
-    if (request.method !== 'GET') {
-      return withCors(new Response('Method not allowed', { status: 405 }));
-    }
-
     const origin = await getOrigin(env);
     if (!origin) {
       return withCors(
@@ -82,15 +78,20 @@ export default {
     }
 
     const upstreamUrl = new URL(`${origin}${url.pathname}${url.search}`);
-    const upstreamRequest = new Request(upstreamUrl.toString(), {
-      method: 'GET',
-      headers: {
-        'ngrok-skip-browser-warning': 'true',
-        Accept: 'application/json',
-      },
-    });
+    const headers = new Headers(request.headers);
+    headers.delete('host');
+    headers.set('ngrok-skip-browser-warning', 'true');
+    if (!headers.has('Accept')) headers.set('Accept', 'application/json');
 
-    if (!isSearchRequest(url.pathname)) {
+    const upstreamInit = { method: request.method, headers };
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      upstreamInit.body = await request.arrayBuffer();
+    }
+    const upstreamRequest = new Request(upstreamUrl.toString(), upstreamInit);
+
+    // Only GET search responses are cached. Rooms and every other API call
+    // (POST/DELETE included) pass straight through to the Flask backend.
+    if (!isSearchRequest(url.pathname) || request.method !== 'GET') {
       return withCors(await fetch(upstreamRequest));
     }
 
