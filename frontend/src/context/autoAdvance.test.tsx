@@ -20,12 +20,14 @@ let playerAudio: HTMLMediaElement | null = null
 let restoreAudio: (() => void) | null = null
 
 function Probe() {
-  const { currentSong, status, playSong } = usePlayer()
+  const { currentSong, status, playbackIntent, playSong, pause } = usePlayer()
   return (
     <div>
       <div data-testid="title">{currentSong?.title ?? 'none'}</div>
       <div data-testid="status">{status}</div>
+      <div data-testid="intent">{String(playbackIntent)}</div>
       <button onClick={() => playSong(song('A'), [song('A'), song('B')])}>play</button>
+      <button onClick={pause}>pause</button>
     </div>
   )
 }
@@ -48,6 +50,7 @@ function setHidden() {
 function installAudioMocks() {
   const OrigAudio = window.Audio
   const origPlay = OrigAudio.prototype.play
+  const origLoad = HTMLMediaElement.prototype.load
   const origDuration = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'duration')
   playerAudio = null
 
@@ -66,6 +69,12 @@ function installAudioMocks() {
     this.dispatchEvent(new Event('playing'))
     return Promise.resolve()
   }
+  // Real browsers fire `pause` from load() while the next source is still
+  // resolving. Reproduce that so an extra auto-advance cannot slip through.
+  HTMLMediaElement.prototype.load = function load() {
+    this.dispatchEvent(new Event('pause'))
+    return origLoad.call(this)
+  }
   Object.defineProperty(HTMLMediaElement.prototype, 'duration', {
     configurable: true,
     get: () => 100,
@@ -74,6 +83,7 @@ function installAudioMocks() {
   return () => {
     window.Audio = OrigAudio
     OrigAudio.prototype.play = origPlay
+    HTMLMediaElement.prototype.load = origLoad
     if (origDuration) Object.defineProperty(HTMLMediaElement.prototype, 'duration', origDuration)
     delete (document as { hidden?: boolean }).hidden
   }
@@ -112,6 +122,28 @@ describe('auto-advance with the screen off / page hidden', () => {
     // native events (typical Android / desktop behaviour while playing audio).
     await act(async () => {
       playerAudio?.dispatchEvent(new Event('ended'))
+    })
+
+    expect(screen.getByTestId('title').textContent).toBe('Song B')
+    expect(screen.getByTestId('status').textContent).toBe('playing')
+  })
+
+  it('does not pause the next song after a load-time pause event', async () => {
+    setHidden()
+    render(
+      <PlayerProvider>
+        <Probe />
+      </PlayerProvider>,
+    )
+    await playSong()
+
+    // The source swap below fires `pause` while the element still reports the
+    // old track's tail position. It must not be treated as another song end.
+    const audio = playerAudio as HTMLMediaElement
+    Object.defineProperty(audio, 'currentTime', { configurable: true, get: () => 99 })
+
+    await act(async () => {
+      audio.dispatchEvent(new Event('ended'))
     })
 
     expect(screen.getByTestId('title').textContent).toBe('Song B')
@@ -188,5 +220,34 @@ describe('auto-advance with the screen off / page hidden', () => {
 
     expect(screen.getByTestId('title').textContent).toBe('Song A')
     expect(screen.getByTestId('status').textContent).toBe('playing')
+  })
+
+  it('keeps a user-paused song paused when the app returns to the foreground', async () => {
+    render(
+      <PlayerProvider>
+        <Probe />
+      </PlayerProvider>,
+    )
+    await playSong()
+
+    fireEvent.click(screen.getByText('pause'))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('status').textContent).toBe('paused')
+    expect(screen.getByTestId('intent').textContent).toBe('false')
+
+    setHidden()
+    const audio = playerAudio as HTMLMediaElement
+    Object.defineProperty(audio, 'readyState', { configurable: true, get: () => 4 })
+    Object.defineProperty(audio, 'paused', { configurable: true, get: () => true })
+    Object.defineProperty(audio, 'currentTime', { configurable: true, get: () => 40 })
+
+    await act(async () => {
+      goVisible()
+    })
+
+    expect(screen.getByTestId('title').textContent).toBe('Song A')
+    expect(screen.getByTestId('status').textContent).toBe('paused')
   })
 })

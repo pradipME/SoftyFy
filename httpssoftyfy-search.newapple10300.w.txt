@@ -1,0 +1,9 @@
+https://softyfy-search.newapple10300.workers.dev/
+
+
+
+softyfy_8f3a9c2e7b14d6a0c5e91f7b2d4a6c83
+
+https://softyfy-search.aapka-subdomain.workers.dev
+
+tunnel re : bash "$HOME/SoftyFy/cloudflare-worker/start-tunnel.sh"

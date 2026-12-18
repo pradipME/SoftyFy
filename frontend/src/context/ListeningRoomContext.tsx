@@ -18,13 +18,20 @@ import {
   type ListeningRoom,
   type RoomPlayback,
 } from '../services/listeningRooms'
-import type { Song } from '../types/song'
+import {
+  expectedPosition,
+  hasSameQueueIds,
+  isRemotePlaybackEcho,
+  playbackSignature,
+  roomQueue,
+  shouldApplyRemotePlayback,
+  snapshotForPlayer,
+  type RemotePlaybackEcho,
+} from './roomSync'
 
 const MEMBERSHIP_STORAGE_KEY = 'softyfy-listening-room-v1'
 const MEMBER_ID_STORAGE_KEY = 'softyfy-listener-id-v1'
 const ROOM_POLL_MS = 900
-const HOST_HEARTBEAT_MS = 2800
-const REMOTE_APPLY_GRACE_MS = 2200
 const SEEK_DETECTION_THRESHOLD_S = 1.8
 const PLAYBACK_DRIFT_THRESHOLD_S = 3.6
 
@@ -72,44 +79,6 @@ function readMembership(): RoomMembership | null {
   }
 }
 
-function roomQueue(currentSong: Song, upcomingSongs: Song[]): Song[] {
-  const seen = new Set<string>()
-  return [currentSong, ...upcomingSongs].filter((song) => {
-    if (seen.has(song.id)) return false
-    seen.add(song.id)
-    return true
-  })
-}
-
-function snapshotForPlayer(player: ReturnType<typeof usePlayer>): Pick<RoomPlayback, 'track' | 'queue' | 'position' | 'playing'> | null {
-  if (!player.currentSong) return null
-  return {
-    track: player.currentSong,
-    queue: roomQueue(player.currentSong, player.upcomingSongs),
-    position: player.currentTime,
-    playing: player.playbackIntent,
-  }
-}
-
-function playbackSignature(
-  snapshot: Pick<RoomPlayback, 'track' | 'queue' | 'playing'> | null,
-): string {
-  if (!snapshot) return ''
-  return JSON.stringify([
-    snapshot.track.id,
-    snapshot.queue.map((song) => song.id),
-    snapshot.playing,
-  ])
-}
-
-function expectedPosition(playback: RoomPlayback, serverTime?: number): number {
-  const elapsed = playback.playing && typeof serverTime === 'number'
-    ? Math.max(0, serverTime - playback.updatedAt) / 1000
-    : 0
-  const limit = playback.track.durationSec || Number.POSITIVE_INFINITY
-  return Math.min(limit, playback.position + elapsed)
-}
-
 export function ListeningRoomProvider({ children }: { children: ReactNode }) {
   const player = usePlayer()
   const playerRef = useRef(player)
@@ -124,16 +93,9 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
 
   const membershipKey = membership ? `${membership.code}:${membership.memberId}` : ''
   const initializedKeyRef = useRef('')
+  const skipInitialApplyRef = useRef(false)
   const lastAppliedVersionRef = useRef(0)
-  const remoteApplyUntilRef = useRef(0)
-  const remotePlaybackEchoRef = useRef({
-    signature: '',
-    trackId: '',
-    position: 0,
-    appliedAt: 0,
-    playing: false,
-  })
-  const lastHeartbeatAtRef = useRef(0)
+  const remoteEchoRef = useRef<RemotePlaybackEcho | null>(null)
   const lastSeekCorrectionAtRef = useRef(0)
   const lastLocalSignatureRef = useRef('')
   const lastLocalSampleRef = useRef({ songId: '', time: 0, at: Date.now(), playing: false })
@@ -157,12 +119,13 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
       if (initial) {
         created = await publishRoomPlayback(created.code, memberId, initial)
         lastLocalSignatureRef.current = playbackSignature(initial)
-        lastHeartbeatAtRef.current = Date.now()
       }
       const nextMembership = { code: created.code, memberId }
       setRoom(created)
       setConnected(true)
       lastAppliedVersionRef.current = created.playback?.version ?? 0
+      remoteEchoRef.current = null
+      skipInitialApplyRef.current = true
       initializedKeyRef.current = ''
       saveMembership(nextMembership)
     } catch (cause) {
@@ -192,6 +155,8 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
       initializedKeyRef.current = ''
       lastAppliedVersionRef.current = 0
       lastLocalSignatureRef.current = ''
+      remoteEchoRef.current = null
+      skipInitialApplyRef.current = false
       setRoom(joined)
       setConnected(false)
       saveMembership(nextMembership)
@@ -216,6 +181,8 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
       initializedKeyRef.current = ''
       lastAppliedVersionRef.current = 0
       lastLocalSignatureRef.current = ''
+      remoteEchoRef.current = null
+      skipInitialApplyRef.current = false
       setRoom(null)
       setConnected(false)
       saveMembership(null)
@@ -228,6 +195,7 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
       setRoom(null)
       setConnected(false)
       initializedKeyRef.current = ''
+      remoteEchoRef.current = null
       return
     }
 
@@ -236,19 +204,50 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
     initializedKeyRef.current = ''
     setConnected(false)
 
-    const applyPlayback = (playback: RoomPlayback, serverTime?: number) => {
-      const currentPlayer = playerRef.current
-      const targetPosition = expectedPosition(playback, serverTime)
-      const currentSong = currentPlayer.currentSong
-      remoteApplyUntilRef.current = Date.now() + REMOTE_APPLY_GRACE_MS
-      remotePlaybackEchoRef.current = {
-        signature: playbackSignature(playback),
-        trackId: playback.track.id,
-        position: targetPosition,
-        appliedAt: Date.now(),
-        playing: playback.playing,
+    const seedLocalState = (playback: RoomPlayback | null, serverTime?: number) => {
+      if (playback) {
+        const position = expectedPosition(playback, serverTime)
+        lastLocalSignatureRef.current = playbackSignature(playback)
+        lastLocalSampleRef.current = {
+          songId: playback.track.id,
+          time: position,
+          at: Date.now(),
+          playing: playback.playing,
+        }
+        return
       }
-      lastHeartbeatAtRef.current = Date.now()
+      const snapshot = snapshotForPlayer(playerRef.current)
+      lastLocalSignatureRef.current = playbackSignature(snapshot)
+      lastLocalSampleRef.current = {
+        songId: snapshot?.track.id ?? '',
+        time: snapshot?.position ?? 0,
+        at: Date.now(),
+        playing: snapshot?.playing ?? false,
+      }
+    }
+
+    const applyPlayback = (playback: RoomPlayback, serverTime?: number, initial = false) => {
+      if (!shouldApplyRemotePlayback({
+        playback,
+        memberId: membership.memberId,
+        lastAppliedVersion: lastAppliedVersionRef.current,
+        initial,
+      })) return
+
+      const appliedAt = Date.now()
+      const targetPosition = expectedPosition(playback, serverTime)
+      lastAppliedVersionRef.current = Math.max(lastAppliedVersionRef.current, playback.version)
+      remoteEchoRef.current = {
+        trackId: playback.track.id,
+        playing: playback.playing,
+        position: targetPosition,
+        appliedAt,
+        version: playback.version,
+      }
+      seedLocalState(playback, serverTime)
+
+      const currentPlayer = playerRef.current
+      const currentSong = currentPlayer.currentSong
       const localStreams = new Map(
         currentPlayer.queue
           .filter((song) => song.audioSrc)
@@ -260,16 +259,21 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
       })
       const targetSong = sharedQueue.find((song) => song.id === playback.track.id) ?? playback.track
       const queue = roomQueue(targetSong, sharedQueue.filter((song) => song.id !== targetSong.id))
+      // playSong deliberately keeps the existing queue when the same song is
+      // already selected. A joiner can therefore end up with only the current
+      // track and no Next target. Force the shared queue whenever it differs.
+      const forceQueue = !hasSameQueueIds(currentPlayer.queue, queue)
 
-      if (currentSong?.id !== targetSong.id) {
+      if (currentSong?.id !== targetSong.id || forceQueue) {
         currentPlayer.playSong(targetSong, queue, 'sequential', {
           startAt: targetPosition,
           autoplay: playback.playing,
+          forceQueue,
         })
         return
       }
 
-      if (!currentSong.audioSrc && currentPlayer.status === 'loading') {
+      if (!currentSong.audioSrc && (currentPlayer.status === 'loading' || currentPlayer.status === 'error')) {
         currentPlayer.playSong(targetSong, queue, 'sequential', {
           startAt: targetPosition,
           autoplay: playback.playing,
@@ -282,17 +286,17 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
       const stableDrift = playback.playing
         && currentPlayer.status === 'playing'
         && drift > PLAYBACK_DRIFT_THRESHOLD_S
-        && Date.now() - lastSeekCorrectionAtRef.current > 7000
+        && appliedAt - lastSeekCorrectionAtRef.current > 7000
       const pausedDrift = !playback.playing && drift > 1.5
       if (explicitSeek || stableDrift || pausedDrift) {
         currentPlayer.seek(targetPosition)
-        lastSeekCorrectionAtRef.current = Date.now()
+        lastSeekCorrectionAtRef.current = appliedAt
       }
 
-      if (playback.playing && currentPlayer.status === 'paused') currentPlayer.togglePlay()
-      if (!playback.playing && (currentPlayer.status === 'playing' || currentPlayer.status === 'loading')) {
-        currentPlayer.pause()
-      }
+      // Use playback intent, not just status: a track that is still buffering
+      // with autoplay disabled is paused from the listener's point of view.
+      if (playback.playing && !currentPlayer.playbackIntent) currentPlayer.togglePlay()
+      if (!playback.playing && currentPlayer.playbackIntent) currentPlayer.pause()
     }
 
     const refreshRoom = async () => {
@@ -312,18 +316,17 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
 
         if (initializedKeyRef.current !== membershipKey) {
           initializedKeyRef.current = membershipKey
-          lastAppliedVersionRef.current = latest.playback?.version ?? 0
-          if (latest.playback) applyPlayback(latest.playback, latest.serverTime)
-          const initialSnapshot = snapshotForPlayer(playerRef.current)
-          lastLocalSignatureRef.current = playbackSignature(initialSnapshot)
-          lastLocalSampleRef.current = {
-            songId: initialSnapshot?.track.id ?? '',
-            time: initialSnapshot?.position ?? 0,
-            at: Date.now(),
-            playing: initialSnapshot?.playing ?? false,
+          lastAppliedVersionRef.current = 0
+          if (skipInitialApplyRef.current) {
+            // The creator already published its current player state. Re-applying
+            // it here would only restart the same track on the host device.
+            skipInitialApplyRef.current = false
+            lastAppliedVersionRef.current = latest.playback?.version ?? 0
+          } else if (latest.playback) {
+            applyPlayback(latest.playback, latest.serverTime, true)
           }
-        } else if (latest.playback && latest.playback.version > lastAppliedVersionRef.current) {
-          lastAppliedVersionRef.current = latest.playback.version
+          seedLocalState(latest.playback, latest.serverTime)
+        } else if (latest.playback) {
           applyPlayback(latest.playback, latest.serverTime)
         }
       } catch (cause) {
@@ -360,6 +363,8 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
       lastLocalSampleRef.current = { songId: '', time: 0, at: Date.now(), playing: false }
       return
     }
+    // One device's stream failure must not pause the other one's working audio.
+    if (current.status === 'error') return
 
     const now = Date.now()
     const signature = playbackSignature(snapshot)
@@ -369,8 +374,6 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
     const trackChanged = previousSample.songId !== snapshot.track.id
     const seeked = !trackChanged && Math.abs(snapshot.position - expectedLocalTime) > SEEK_DETECTION_THRESHOLD_S
     const changed = signature !== lastLocalSignatureRef.current
-    const isHost = membership.memberId === room.hostId
-    const heartbeat = isHost && now - lastHeartbeatAtRef.current >= HOST_HEARTBEAT_MS
 
     lastLocalSignatureRef.current = signature
     lastLocalSampleRef.current = {
@@ -380,16 +383,12 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
       playing: snapshot.playing,
     }
 
-    const remoteEcho = remotePlaybackEchoRef.current
-    const expectedRemotePosition = remoteEcho.position
-      + (remoteEcho.playing ? Math.max(0, now - remoteEcho.appliedAt) / 1000 : 0)
-    const positionMatchesRemote = Math.abs(snapshot.position - expectedRemotePosition) <= 2
-    const isRemoteEcho = (
-      signature === remoteEcho.signature
-      || (snapshot.track.id === remoteEcho.trackId && (current.status === 'loading' || current.status === 'error'))
-    ) && (!seeked || positionMatchesRemote)
-    if ((now < remoteApplyUntilRef.current && isRemoteEcho) || (!changed && !seeked && !heartbeat)) return
-    if (!changed && !seeked && heartbeat) lastHeartbeatAtRef.current = now
+    // A listener that just applied the other device's change must not send it
+    // straight back. Host and joiner use this exact same publish path, so the
+    // most recent control from either phone wins without a heartbeat fighting
+    // it a few seconds later.
+    if (isRemotePlaybackEcho(remoteEchoRef.current, snapshot, now)) return
+    if (!changed && !seeked) return
 
     void publishRoomPlayback(membership.code, membership.memberId, snapshot)
       .then((updated) => {
@@ -407,7 +406,7 @@ export function ListeningRoomProvider({ children }: { children: ReactNode }) {
         setConnected(false)
         setError(cause instanceof Error ? cause.message : 'Could not sync playback.')
       })
-  }, [membershipKey, room?.code, room?.hostId, connected, player.currentSong?.id, player.status, player.playbackIntent, player.currentTime, player.upcomingSongs])
+  }, [membershipKey, room?.code, connected, player.currentSong?.id, player.status, player.playbackIntent, player.currentTime, player.upcomingSongs])
 
   const clearError = useCallback(() => setError(null), [])
   const value = useMemo<ListeningRoomContextValue>(() => ({

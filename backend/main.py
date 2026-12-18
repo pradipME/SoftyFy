@@ -274,6 +274,9 @@ def update_listening_room_playback(code):
             'playing': snapshot.get('playing') is True,
             'updatedAt': int(now * 1000),
             'version': previous_version + 1,
+            # The request member is authoritative. Each device uses this to
+            # avoid re-applying (and re-publishing) its own playback change.
+            'actorId': member_id,
         }
         room['lastActivity'] = now
         return jsonify({'room': _public_room(room)})

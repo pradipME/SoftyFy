@@ -889,7 +889,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.hidden) return
-      recoverFromBackground()
+      const s = stateRef.current
+      const expectedPlaying = s.status === 'playing'
+        || (s.status === 'loading' && s.playIntent !== null && s.playIntent.autoplay !== false)
+      recoverFromBackground(expectedPlaying)
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => document.removeEventListener('visibilitychange', onVisibilityChange)

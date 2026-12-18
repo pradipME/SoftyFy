@@ -8,6 +8,8 @@ export interface RoomPlayback {
   playing: boolean
   updatedAt: number
   version: number
+  /** Member that made this change. The backend sets it from the request. */
+  actorId?: string
 }
 
 export interface ListeningRoom {
@@ -59,7 +61,7 @@ export async function publishRoomPlayback(
 ): Promise<ListeningRoom> {
   const data = await roomRequest<{ room: ListeningRoom }>(`/rooms/${encodeURIComponent(code)}/playback`, {
     method: 'POST',
-    body: JSON.stringify({ memberId, playback }),
+    body: JSON.stringify({ memberId, playback: { ...playback, actorId: memberId } }),
   })
   return data.room
 }

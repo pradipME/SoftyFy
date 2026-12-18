@@ -130,6 +130,12 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
   /** Guards the end-of-song handlers (ended event, pause/tail fallbacks) against
    *  firing auto-advance twice in a row for the same song end. */
   const endHandledRef = useRef(false)
+  /** True while a NEW source is being loaded for playback. The element fires a
+   *  `pause` event during `load()` while its old duration/currentTime are still
+   *  visible. In the background (slow metadata) that pause looks like "at the
+   *  end of the song" and used to trigger another AUTO_NEXT, which left the
+   *  freshly started track paused. */
+  const loadingNewSourceRef = useRef(false)
   /** The load being measured right now, if any. Flushed into the session
    *  network memory when the song ends or the next one starts. */
   const loadMeasureRef = useRef<LoadMeasurement | null>(null)
@@ -181,6 +187,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
    *  `buffered` is false when the guard gave up at its deadline, in which case
    *  there is no honest time-to-buffer to report. */
   const completeBufferedStart = useCallback((buffered: boolean) => {
+    loadingNewSourceRef.current = false
     pendingStartBufferRef.current = false
     if (bufferGuardTimerRef.current !== null) {
       clearTimeout(bufferGuardTimerRef.current)
@@ -301,6 +308,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
       userPausedRef.current = false
       candidateIndexRef.current = index
       lastSrcRef.current = src
+      loadingNewSourceRef.current = true
       audio.src = src
       audio.load()
 
@@ -325,6 +333,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
             err instanceof DOMException &&
             err.name === 'AbortError'
           if (isAbort && audio.paused && audio.error === null) {
+            loadingNewSourceRef.current = false
             handlersRef.current.onStatusChange('paused')
             return
           }
@@ -373,6 +382,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
       if (retryCountRef.current > MAX_RECOVERY_ATTEMPTS) {
         retryCountRef.current = 0
         recoveringRef.current = false
+        loadingNewSourceRef.current = false
         handlersRef.current.onError()
         return
       }
@@ -440,7 +450,10 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
     const onSeeked = () => handlersRef.current.onTimeUpdate(audio.currentTime)
     const onLoadedMetadata = () => handlersRef.current.onDurationChange(audio.duration)
     const onDurationChange = () => handlersRef.current.onDurationChange(audio.duration)
-    const onPlay = () => handlersRef.current.onStatusChange('playing')
+    const onPlay = () => {
+      loadingNewSourceRef.current = false
+      handlersRef.current.onStatusChange('playing')
+    }
     const onPlaying = () => {
       stallFlagRef.current = false
       // Reset the recovery budget ONLY on evidence of real playback progress.
@@ -469,6 +482,10 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
     }
     const onPause = () => {
       clearStallTimer()
+      // `load()` on the next track fires `pause` before its metadata arrives.
+      // With the old duration/currentTime still visible this looks like a song
+      // end and used to auto-advance twice, leaving the new song paused.
+      if (loadingNewSourceRef.current && !userPausedRef.current) return
       // Playback stopped at the very end of the file, whether or not the
       // native `ended` event has fired yet (some streams drain the last buffer
       // and pause instead of completing; others flip `ended` too early and then
@@ -539,6 +556,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
     const onError = () => {
       clearStallTimer()
       stallFlagRef.current = false
+      loadingNewSourceRef.current = false
       const mediaError = audio.error
       // MEDIA_ERR_ABORTED fires when *we* reload mid-request — that is not a
       // real failure. Anything else is worth trying on the next URL.
@@ -619,6 +637,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
         retryCountRef.current = 0
         recoveringRef.current = false
         endHandledRef.current = false
+        loadingNewSourceRef.current = shouldPlay
         audio.src = preferred
         audio.load()
       } else if (shouldPlay && audio.error !== null) {
@@ -630,6 +649,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
         retryCountRef.current = 0
         recoveringRef.current = false
         endHandledRef.current = false
+        loadingNewSourceRef.current = true
         audio.src = preferred
         audio.load()
       } else if (shouldPlay) {
@@ -675,6 +695,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
               err instanceof DOMException &&
               err.name === 'AbortError'
             if (isAbort && audio.paused && audio.error === null) {
+              loadingNewSourceRef.current = false
               handlersRef.current.onStatusChange('paused')
               return
             }
@@ -687,6 +708,8 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
         // "loading" forever, well past the BUFFER_GUARD_MAX_MS give-up.
         startBufferedStart()
       } else if (srcChanged && !audio.paused) {
+        // A deliberate paused load: report its pause normally.
+        loadingNewSourceRef.current = false
         audio.pause()
       }
     },
@@ -705,6 +728,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
     recoveringRef.current = false
     endHandledRef.current = false
     userPausedRef.current = false
+    loadingNewSourceRef.current = false
     lastSrcRef.current = null
     songIdRef.current = null
     candidatesRef.current = []
@@ -759,10 +783,16 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
    *   Manually dispatch `onEnded` to trigger auto-advance.
    * - If the audio was paused by the browser due to background throttling
    *   (but the UI still expects playback), attempt `audio.play()`.
+   *
+   * `expectedPlaying` is the React player's intent. A user who paused before
+   * hiding the app must stay paused when it returns; resuming in that case
+   * also publishes a false "playing" state to the listening room.
    */
-  const recoverFromBackground = useCallback(() => {
+  const recoverFromBackground = useCallback((expectedPlaying: boolean) => {
+    if (!expectedPlaying) return
     const audio = audioRef.current
     if (audio === null || audio.readyState === 0) return
+    if (loadingNewSourceRef.current) return
 
     const duration = audio.duration
     const ended = audio.ended
