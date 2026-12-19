@@ -887,15 +887,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   // whether the song ended (or is essentially at the end) and manually trigger
   // auto-advance, or resume playback if the browser paused the element.
   useEffect(() => {
-    const onVisibilityChange = () => {
+    const recover = () => {
       if (document.hidden) return
       const s = stateRef.current
       const expectedPlaying = s.status === 'playing'
         || (s.status === 'loading' && s.playIntent !== null && s.playIntent.autoplay !== false)
       recoverFromBackground(expectedPlaying)
     }
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+    document.addEventListener('visibilitychange', recover)
+    window.addEventListener('focus', recover)
+    window.addEventListener('pageshow', recover)
+    return () => {
+      document.removeEventListener('visibilitychange', recover)
+      window.removeEventListener('focus', recover)
+      window.removeEventListener('pageshow', recover)
+    }
   }, [recoverFromBackground])
 
   const api = useMemo<PlayerApi>(
