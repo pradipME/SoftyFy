@@ -136,6 +136,11 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
    *  end of the song" and used to trigger another AUTO_NEXT, which left the
    *  freshly started track paused. */
   const loadingNewSourceRef = useRef(false)
+  /** Playback intent independent of React state. Used to resume after browser
+   *  background/lock-screen interruptions that reject play() while hidden. */
+  const shouldResumeRef = useRef(false)
+  const hiddenResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const hiddenResumeAttemptsRef = useRef(0)
   /** The load being measured right now, if any. Flushed into the session
    *  network memory when the song ends or the next one starts. */
   const loadMeasureRef = useRef<LoadMeasurement | null>(null)
@@ -175,11 +180,11 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
     }
   }, [])
 
-  const clearBufferGuard = useCallback(() => {
-    pendingStartBufferRef.current = false
-    if (bufferGuardTimerRef.current !== null) {
-      clearTimeout(bufferGuardTimerRef.current)
-      bufferGuardTimerRef.current = null
+  const clearHiddenResume = useCallback(() => {
+    hiddenResumeAttemptsRef.current = 0
+    if (hiddenResumeTimerRef.current !== null) {
+      clearTimeout(hiddenResumeTimerRef.current)
+      hiddenResumeTimerRef.current = null
     }
   }, [])
 
@@ -224,6 +229,56 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
     flushLoadSample()
     handlersRef.current.onEnded()
   }, [flushLoadSample])
+
+  const scheduleHiddenResumeRef = useRef<() => void>(() => {})
+  const scheduleHiddenResume = useCallback(() => {
+    if (!shouldResumeRef.current || userPausedRef.current) return
+    if (!document.hidden) return
+    if (hiddenResumeTimerRef.current !== null) return
+    if (hiddenResumeAttemptsRef.current >= 12) return
+    hiddenResumeTimerRef.current = setTimeout(() => {
+      hiddenResumeTimerRef.current = null
+      const current = audioRef.current
+      if (current === null) return
+      if (!shouldResumeRef.current || userPausedRef.current) return
+      if (!document.hidden) return
+      const d = current.duration
+      const atEnd = Number.isFinite(d) && d > 0 && current.currentTime >= d - NEAR_END_THRESHOLD_S
+      if (current.ended || atEnd) {
+        handleEnded()
+        return
+      }
+      if (!current.paused) {
+        hiddenResumeAttemptsRef.current = 0
+        return
+      }
+      hiddenResumeAttemptsRef.current += 1
+      try {
+        const p = current.play()
+        if (p !== undefined && typeof (p as Promise<void>).catch === 'function') {
+          void (p as Promise<void>).catch(() => {
+            if (shouldResumeRef.current && !userPausedRef.current && document.hidden) {
+              scheduleHiddenResumeRef.current()
+            }
+          })
+        }
+      } catch {
+        scheduleHiddenResumeRef.current()
+      }
+    }, 1500)
+  }, [handleEnded])
+  scheduleHiddenResumeRef.current = scheduleHiddenResume
+
+
+  const clearBufferGuard = useCallback(() => {
+    pendingStartBufferRef.current = false
+    if (bufferGuardTimerRef.current !== null) {
+      clearTimeout(bufferGuardTimerRef.current)
+      bufferGuardTimerRef.current = null
+    }
+  }, [])
+
+
 
   /**
    * Initial-startup buffer guard: when a song starts with less than
@@ -334,7 +389,16 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
             err.name === 'AbortError'
           if (isAbort && audio.paused && audio.error === null) {
             loadingNewSourceRef.current = false
+            if (shouldResumeRef.current && !userPausedRef.current && document.hidden) {
+              scheduleHiddenResume()
+              return
+            }
             handlersRef.current.onStatusChange('paused')
+            return
+          }
+          if (shouldResumeRef.current && !userPausedRef.current && document.hidden) {
+            loadingNewSourceRef.current = false
+            scheduleHiddenResume()
             return
           }
           handlersRef.current.onError()
@@ -452,10 +516,12 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
     const onDurationChange = () => handlersRef.current.onDurationChange(audio.duration)
     const onPlay = () => {
       loadingNewSourceRef.current = false
+      clearHiddenResume()
       handlersRef.current.onStatusChange('playing')
     }
     const onPlaying = () => {
       stallFlagRef.current = false
+      clearHiddenResume()
       // Reset the recovery budget ONLY on evidence of real playback progress.
       // A "playing" pulse from a server that is actually still blocked must
       // not restore a fresh retry budget — that would undercut the hard ceiling
@@ -485,7 +551,10 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
       // `load()` on the next track fires `pause` before its metadata arrives.
       // With the old duration/currentTime still visible this looks like a song
       // end and used to auto-advance twice, leaving the new song paused.
-      if (loadingNewSourceRef.current && !userPausedRef.current) return
+      if (loadingNewSourceRef.current && !userPausedRef.current) {
+        if (shouldResumeRef.current && document.hidden) scheduleHiddenResume()
+        return
+      }
       // Playback stopped at the very end of the file, whether or not the
       // native `ended` event has fired yet (some streams drain the last buffer
       // and pause instead of completing; others flip `ended` too early and then
@@ -498,6 +567,16 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
         Number.isFinite(duration) && duration > 0 && audio.currentTime >= duration - NEAR_END_THRESHOLD_S
       if (atEnd && !userPausedRef.current) {
         handleEnded()
+        return
+      }
+      // Mobile browsers can pause media while hidden/locked. If playback is
+      // still intended, keep intent and retry resume while hidden.
+      if (!userPausedRef.current && shouldResumeRef.current && !atEnd) {
+        if (document.hidden) {
+          scheduleHiddenResume()
+          return
+        }
+        void audio.play().catch(() => {})
         return
       }
       handlersRef.current.onStatusChange('paused')
@@ -606,8 +685,9 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
       clearStallTimer()
       clearBufferGuard()
       clearRecoveryTimer()
+      clearHiddenResume()
     }
-  }, [clearStallTimer, clearBufferGuard, clearRecoveryTimer])
+  }, [clearStallTimer, clearBufferGuard, clearRecoveryTimer, clearHiddenResume])
 
   const loadAndPlay = useCallback(
     (
@@ -633,6 +713,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
         suppressLoadingRef.current = !shouldPlay
         clearStallTimer()
         clearRecoveryTimer()
+        clearHiddenResume()
         stallFlagRef.current = false
         retryCountRef.current = 0
         recoveringRef.current = false
@@ -646,6 +727,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
         // URL before replaying it instead of calling play() on the failed load.
         clearStallTimer()
         clearRecoveryTimer()
+        clearHiddenResume()
         retryCountRef.current = 0
         recoveringRef.current = false
         endHandledRef.current = false
@@ -659,6 +741,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
         // attempt would fail the replay instantly.
         retryCountRef.current = 0
         endHandledRef.current = false
+        clearHiddenResume()
       }
       if (startAt != null && startAt > 0) {
         try {
@@ -684,6 +767,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
         }
         suppressLoadingRef.current = false
         userPausedRef.current = false
+        shouldResumeRef.current = true
         pendingStartBufferRef.current = true
         bufferGuardDeadlineRef.current = Date.now() + BUFFER_GUARD_MAX_MS
         logApp('media.load', { songId, src: preferred, shouldPlay, candidateCount: srcs.length })
@@ -696,7 +780,18 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
               err.name === 'AbortError'
             if (isAbort && audio.paused && audio.error === null) {
               loadingNewSourceRef.current = false
+              if (shouldResumeRef.current && !userPausedRef.current && document.hidden) {
+                scheduleHiddenResume()
+                return
+              }
               handlersRef.current.onStatusChange('paused')
+              return
+            }
+            // Mobile browsers may reject/interrupt play() while backgrounded.
+            // Keep intent and let visibility/hidden retry resume instead of failing.
+            if (shouldResumeRef.current && !userPausedRef.current && document.hidden) {
+              loadingNewSourceRef.current = false
+              scheduleHiddenResume()
               return
             }
             attemptRecovery()
@@ -710,7 +805,10 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
       } else if (srcChanged && !audio.paused) {
         // A deliberate paused load: report its pause normally.
         loadingNewSourceRef.current = false
+        shouldResumeRef.current = false
         audio.pause()
+      } else if (!shouldPlay) {
+        shouldResumeRef.current = false
       }
     },
     [attemptRecovery, clearStallTimer, clearRecoveryTimer, startBufferedStart, flushLoadSample],
@@ -722,6 +820,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
     clearStallTimer()
     clearBufferGuard()
     clearRecoveryTimer()
+    clearHiddenResume()
     flushLoadSample()
     stallFlagRef.current = false
     retryCountRef.current = 0
@@ -729,13 +828,14 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
     endHandledRef.current = false
     userPausedRef.current = false
     loadingNewSourceRef.current = false
+    shouldResumeRef.current = false
     lastSrcRef.current = null
     songIdRef.current = null
     candidatesRef.current = []
     candidateIndexRef.current = 0
     audio.removeAttribute('src')
     audio.load()
-  }, [clearStallTimer, clearBufferGuard, clearRecoveryTimer, flushLoadSample])
+  }, [clearStallTimer, clearBufferGuard, clearRecoveryTimer, clearHiddenResume, flushLoadSample])
 
   const seekTo = useCallback((time: number) => {
     const audio = audioRef.current
@@ -760,11 +860,13 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
   const pauseAudio = useCallback(() => {
     const audio = audioRef.current
     if (audio === null) return
+    shouldResumeRef.current = false
+    clearHiddenResume()
     if (!audio.paused) {
       userPausedRef.current = true
       audio.pause()
     }
-  }, [])
+  }, [clearHiddenResume])
 
   const setVolume = useCallback((volume: number, muted: boolean) => {
     const audio = audioRef.current
@@ -782,17 +884,22 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
    *   end) while the page was hidden, the `ended` event may not have fired.
    *   Manually dispatch `onEnded` to trigger auto-advance.
    * - If the audio was paused by the browser due to background throttling
-   *   (but the UI still expects playback), attempt `audio.play()`.
+   *   (but playback was still intended), attempt `audio.play()`.
    *
    * `expectedPlaying` is the React player's intent. A user who paused before
    * hiding the app must stay paused when it returns; resuming in that case
    * also publishes a false "playing" state to the listening room.
    */
   const recoverFromBackground = useCallback((expectedPlaying: boolean) => {
-    if (!expectedPlaying) return
+    const shouldResume = expectedPlaying || (shouldResumeRef.current && !userPausedRef.current)
+    if (!shouldResume) return
     const audio = audioRef.current
-    if (audio === null || audio.readyState === 0) return
-    if (loadingNewSourceRef.current) return
+    if (audio === null) return
+    // If a new source load was interrupted while hidden, retry playback.
+    if (audio.readyState === 0 && lastSrcRef.current) {
+      try { audio.load() } catch {}
+    }
+    if (loadingNewSourceRef.current && !lastSrcRef.current) return
 
     const duration = audio.duration
     const ended = audio.ended
@@ -808,7 +915,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
     }
 
     if (audio.paused) {
-      audio.play().catch(() => {})
+      void audio.play().catch(() => {})
     }
   }, [handleEnded])
 
