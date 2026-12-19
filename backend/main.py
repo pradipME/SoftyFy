@@ -326,7 +326,7 @@ def _audio_stream_variants(formats):
 @app.route('/health')
 def health_check():
     """Health check endpoint"""
-    return jsonify({"status": "ok", "service": "SoftyFy YouTube Music Backend"})
+    return jsonify({"status": "ok", "service": "SoftyFy YouTube Music Backend", "version": "autoupdate-test-1"})
 
 @app.route('/search')
 def search():
