@@ -235,7 +235,9 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
     if (!shouldResumeRef.current || userPausedRef.current) return
     if (!document.hidden) return
     if (hiddenResumeTimerRef.current !== null) return
-    if (hiddenResumeAttemptsRef.current >= 12) return
+    // Keep retrying while screen is locked; mobile browsers may reject play()
+    // until a later background/audio state change.
+    if (hiddenResumeAttemptsRef.current >= 240) return
     hiddenResumeTimerRef.current = setTimeout(() => {
       hiddenResumeTimerRef.current = null
       const current = audioRef.current
@@ -265,7 +267,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
       } catch {
         scheduleHiddenResumeRef.current()
       }
-    }, 1500)
+    }, 2000)
   }, [handleEnded])
   scheduleHiddenResumeRef.current = scheduleHiddenResume
 
@@ -802,6 +804,7 @@ export function useAudioPlayer(handlers: AudioPlayerHandlers) {
         // (the Drive slow-trickle / thin-pulse case) would otherwise hold
         // "loading" forever, well past the BUFFER_GUARD_MAX_MS give-up.
         startBufferedStart()
+        if (document.hidden) scheduleHiddenResume()
       } else if (srcChanged && !audio.paused) {
         // A deliberate paused load: report its pause normally.
         loadingNewSourceRef.current = false
