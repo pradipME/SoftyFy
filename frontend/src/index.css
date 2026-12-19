@@ -1153,7 +1153,7 @@
   .metro-now-top-heading { position: relative; display: flex; flex: none; align-items: center; justify-content: space-between; min-height: 44px; margin-bottom: 0; }
   .metro-now-label { margin-inline: auto; }
   .metro-now-top-heading .sonic-now-close { top: 6px; }
-  .sonic-now-art-column { min-height: 0; flex: 0 0 auto; justify-content: center; margin: 2px 0 0; }
+  .sonic-now-art-column { min-height: 0; flex: 0 0 auto; justify-content: center; margin: 18px 0 0; }
   .sonic-now-art-frame { width: min(72vw, 332px, 36dvh); flex: none; }
   .sonic-now-art-frame img { border-radius: 9px; box-shadow: none; }
   .sonic-now-art-window { border-radius: 9px; }
