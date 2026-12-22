@@ -103,9 +103,9 @@ Key/password ka backup rakhein — same key na ho to future APK updates install 
 
 ```bash
 git add version.json
-git commit -m "Android release v0.3.0-native"
-git tag android-v0.3.0-native
-git push origin main android-v0.3.0-native
+git commit -m "Android release v0.4.0-native"
+git tag android-v0.4.0-native
+git push origin main android-v0.4.0-native
 ```
 
 Tag push `.github/workflows/android-release.yml` chalaata hai: `testReleaseUnitTest assembleRelease`,
