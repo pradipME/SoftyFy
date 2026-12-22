@@ -37,3 +37,23 @@ coverage/
 
 # Low-bitrate audio generator output
 frontend/scripts/lq-output/
+
+# ---------------------------------------------------------------------------
+# Android / native app
+# ---------------------------------------------------------------------------
+android/.gradle/
+android/local.properties
+android/keystore.properties
+android/keystore-base64.txt
+android/build/
+android/app/build/
+android/.idea/
+android/captures/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Scratch notes that may contain the Worker URL / token — never commit
+httpssoftyfy-search*.txt
+*softyfy-search*.txt

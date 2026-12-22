@@ -1,0 +1,11 @@
+/.gradle/
+/local.properties
+/keystore.properties
+/keystore-base64.txt
+/build/
+/app/build/
+/captures/
+*.apk
+*.aab
+*.jks
+*.keystore

@@ -1,0 +1,6 @@
+{
+  "versionCode": 3,
+  "versionName": "0.3.0-native",
+  "notes": "Native app download and in-app APK updates, room flow improvements, playback and library fixes.",
+  "apkUrl": "https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk"
+}

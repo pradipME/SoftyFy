@@ -732,6 +732,9 @@
   .metro-mobile-actions a { display: grid; width: 42px; height: 42px; place-items: center; border-radius: 50%; color: #e4e1e9; }
   .metro-mobile-actions a:active { background: var(--metro-surface-2); }
   .metro-mobile-actions svg { width: 20px; height: 20px; }
+  .metro-mobile-actions .metro-native-app-link { display: inline-flex; width: auto; height: 34px; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid rgba(255,78,69,.35); border-radius: 18px; color: var(--color-fg); font-size: 11px; font-weight: 700; text-decoration: none; }
+  .metro-mobile-actions .metro-native-app-link img { width: 20px; height: 20px; border-radius: 6px; }
+  .metro-mobile-actions .metro-native-app-link svg { width: 13px; height: 13px; }
   .sonic-topbar { display: none; }
   .metro-home { gap: 30px; }
   .metro-chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -15px; padding: 0 15px 4px; scrollbar-width: none; }
@@ -1392,6 +1395,9 @@
   .yt-topbar-icon { width: 40px; height: 40px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--color-fg); cursor: pointer; text-decoration: none; }
   .yt-topbar-icon:hover { background: #272727; }
   .yt-topbar-icon svg { width: 22px; height: 22px; }
+  .yt-topbar-icon.yt-app-download-link { display: inline-flex; width: auto; align-items: center; gap: 7px; padding: 0 12px; border: 1px solid rgba(255,78,69,.35); border-radius: 20px; color: var(--color-fg); font-size: 12px; font-weight: 700; }
+  .yt-topbar-icon.yt-app-download-link img { width: 23px; height: 23px; border-radius: 7px; }
+  .yt-topbar-icon.yt-app-download-link svg { width: 15px; height: 15px; }
   .yt-topbar-avatar { background: var(--color-elevated); border: 1px solid var(--color-elevated); }
 
   .metro-home { gap: 28px; }

@@ -52,6 +52,14 @@ export const SearchIcon = icon(
   </>,
 )
 
+export const DownloadIcon = icon(
+  <>
+    <path d="M12 3v12" />
+    <path d="m7 10 5 5 5-5" />
+    <path d="M5 19h14" />
+  </>,
+)
+
 export const CloseIcon = icon(
   <>
     <path d="M6 6l12 12" />

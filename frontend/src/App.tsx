@@ -5,7 +5,6 @@ import { AppShell } from './components/layout/AppShell'
 import { SplashScreen } from './components/layout/SplashScreen'
 import { DebugOverlay } from './components/debug/DebugOverlay'
 import { PwaUpdater } from './components/pwa/PwaUpdater'
-import { InstallPrompt } from './components/pwa/InstallPrompt'
 import { PlayerProvider } from './context/PlayerContext'
 import { ListeningRoomProvider } from './context/ListeningRoomContext'
 import { HomePage } from './pages/Home'
@@ -47,7 +46,6 @@ export default function App() {
               </Route>
             </Routes>
             <DebugOverlay />
-            <InstallPrompt />
             <PwaUpdater />
           </ListeningRoomProvider>
         </PlayerProvider>

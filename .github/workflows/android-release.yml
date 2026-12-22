@@ -1,0 +1,95 @@
+name: Android Release APK
+
+# Free for public repos. Publishes a signed, installable APK to GitHub Releases.
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   ANDROID_KEYSTORE_BASE64  base64 of the release .jks keystore
+#   ANDROID_STORE_PASSWORD   keystore store password
+#   ANDROID_KEY_ALIAS        key alias
+#   ANDROID_KEY_PASSWORD     key password
+# See android/README.md (Phase 6) for one-time key creation.
+
+on:
+  push:
+    tags:
+      - 'android-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64 secret}"
+          : "${STORE_PASSWORD:?Missing ANDROID_STORE_PASSWORD secret}"
+          : "${KEY_ALIAS:?Missing ANDROID_KEY_ALIAS secret}"
+          : "${KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD secret}"
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/softyfy-release.jks
+          printf 'storeFile=softyfy-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/keystore.properties
+
+      - name: Unit tests + signed release build
+        working-directory: android
+        run: ./gradlew testReleaseUnitTest assembleRelease --stacktrace
+
+      - name: Verify APK signature
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify \
+            --print-certs android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Prepare release asset
+        id: asset
+        run: |
+          set -euo pipefail
+          # Stable asset name powers both the PWA download link and the
+          # in-app updater's version.json apkUrl.
+          NAME="SoftyFy-native.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.asset.outputs.name }}
+          generate_release_notes: true
+          body: |
+            Signed SoftyFy native Android APK. Download the `.apk` on your phone and tap to install
+            (Android 8.0 / API 26+). "Install unknown apps" permission may be required once.
+
+            Stable download: https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk
+
+            The app uses the existing free Worker backend; no custom domain, no Play Store, no account.
+            Keep the same signing key for future releases so installs upgrade cleanly.
+
+      - name: Remove signing material from runner
+        if: always()
+        run: |
+          rm -f android/softyfy-release.jks android/keystore.properties

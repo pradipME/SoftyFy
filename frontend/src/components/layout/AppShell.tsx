@@ -9,7 +9,7 @@ import { NowPlayingSheet } from '../player/NowPlayingSheet'
 import { PlayerBar } from '../player/PlayerBar'
 import { BottomNav } from './BottomNav'
 import { Sidebar } from './Sidebar'
-import { HistoryIcon, PeopleIcon, SearchIcon, TrendingIcon, UserIcon } from '../ui/icons'
+import { DownloadIcon, HistoryIcon, PeopleIcon, SearchIcon, TrendingIcon, UserIcon } from '../ui/icons'
 import { AboutSheet } from '../ui/AboutSheet'
 
 const ROUTE_LABELS: Record<string, string> = {
@@ -125,6 +125,7 @@ export function AppShell() {
                 {!isHomePage && <Link to="/library" aria-label="History"><HistoryIcon /></Link>}
                 {!isHomePage && <Link to="/search" aria-label="Explore"><TrendingIcon /></Link>}
                 <Link to="/together" aria-label="Listen together"><PeopleIcon /></Link>
+                <a href="https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk" className="metro-native-app-link" aria-label="Download the Android app" title="Download the Android app"><img src={`${import.meta.env.BASE_URL}icons/icon-192.png`} alt="" /><DownloadIcon /><span>App</span></a>
                 <button type="button" onClick={() => setAboutOpen(true)} aria-label="Profile"><UserIcon /></button>
               </div>
             </header>
@@ -147,6 +148,7 @@ export function AppShell() {
               </form>
               <div className="yt-topbar-actions">
                 <Link to="/search" className="yt-topbar-icon" aria-label="Explore"><TrendingIcon /></Link>
+                <a href="https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk" className="yt-topbar-icon yt-app-download-link" aria-label="Download the Android app" title="Download the Android app"><img src={`${import.meta.env.BASE_URL}icons/icon-192.png`} alt="" /><DownloadIcon /><span>Get app</span></a>
                 <button type="button" className="yt-topbar-icon yt-topbar-avatar" onClick={() => setAboutOpen(true)} aria-label="Profile">
                   <UserIcon />
                 </button>
