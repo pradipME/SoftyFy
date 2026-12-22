@@ -55,7 +55,7 @@ jobs:
 
       - name: Unit tests + signed release build
         working-directory: android
-        run: ./gradlew testReleaseUnitTest assembleRelease --stacktrace
+        run: bash ./gradlew testReleaseUnitTest assembleRelease --stacktrace
 
       - name: Verify APK signature
         run: |
