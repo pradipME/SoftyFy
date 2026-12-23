@@ -7,9 +7,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 
 /** Downloads a signed release APK and hands it to Android's package installer. */
@@ -20,6 +22,10 @@ object ApkUpdater {
 
     fun canInstallPackages(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+
+    /** Never let a stale release asset silently downgrade an installed app. */
+    fun isNewerVersion(downloadedVersionCode: Long, installedVersionCode: Long): Boolean =
+        downloadedVersionCode > installedVersionCode
 
     fun openInstallPermission(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -36,6 +42,8 @@ object ApkUpdater {
         withContext(Dispatchers.IO) {
             val downloads = context.getSystemService(DownloadManager::class.java)
                 ?: throw IOException("Android download service is unavailable")
+            val apkName = "SoftyFy-update-${System.currentTimeMillis()}.apk"
+            val apkFile = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), apkName)
             val request = DownloadManager.Request(Uri.parse(apkUrl))
                 .setTitle("SoftyFy update")
                 .setDescription("Downloading the latest SoftyFy app")
@@ -45,7 +53,7 @@ object ApkUpdater {
                 .setDestinationInExternalFilesDir(
                     context,
                     Environment.DIRECTORY_DOWNLOADS,
-                    "SoftyFy-update-${System.currentTimeMillis()}.apk",
+                    apkName,
                 )
             val downloadId = downloads.enqueue(request)
 
@@ -68,6 +76,21 @@ object ApkUpdater {
                     }
                 }
                 delay(500L)
+            }
+
+            // GitHub Releases latest can lag behind version.json. Verify the
+            // downloaded APK is actually newer before opening the installer.
+            val downloadedInfo = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+                ?: throw IOException("Downloaded update could not be read")
+            val installedInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+            val downloadedCode = PackageInfoCompat.getLongVersionCode(downloadedInfo)
+            val installedCode = PackageInfoCompat.getLongVersionCode(installedInfo)
+            if (!isNewerVersion(downloadedCode, installedCode)) {
+                apkFile.delete()
+                throw IOException(
+                    "Latest release APK (v${downloadedInfo.versionName}) is not newer than " +
+                        "installed version ${installedInfo.versionName}. Skipping downgrade.",
+                )
             }
 
             val apkUri = downloads.getUriForDownloadedFile(downloadId)

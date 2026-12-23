@@ -58,7 +58,11 @@ class MusicRepository {
     } }
 
     suspend fun checkVersion(): VersionDto = withContext(Dispatchers.IO) {
-        ApiClient.json.decodeFromString<VersionDto>(ApiClient.getAbsolute(VERSION_URL))
+        // raw.githubusercontent.com can serve a cached version.json; a coarse
+        // cache-buster keeps the check fresh without losing CDN caching.
+        val separator = if ("?" in VERSION_URL) "&" else "?"
+        val freshUrl = "$VERSION_URL${separator}t=${System.currentTimeMillis() / 60_000L}"
+        ApiClient.json.decodeFromString<VersionDto>(ApiClient.getAbsolute(freshUrl))
     }
 
     suspend fun charts(): ChartsDto = cached("charts") { withContext(Dispatchers.IO) {
