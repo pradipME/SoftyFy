@@ -1,6 +1,6 @@
 {
-  "versionCode": 6,
-  "versionName": "0.6.0-native",
-  "notes": "Fixed lock-screen and background playback pause: SoftyFy keeps its media notification and audio focus instead of letting Spotify take over.",
+  "versionCode": 7,
+  "versionName": "0.7.0-native",
+  "notes": "Fixed lock-screen playback pausing after a few songs: continuous foreground media service, typed mediaPlayback foreground, and duck-instead-of-pause audio focus.",
   "apkUrl": "https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk"
 }

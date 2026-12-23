@@ -4,16 +4,17 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -31,13 +32,10 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
-import androidx.media3.session.DefaultMediaNotificationProvider
-import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
-import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.softyfy.app.MainActivity
@@ -101,8 +99,12 @@ class PlaybackService : MediaSessionService() {
         private const val PREFETCH_WINDOW_MS = 30_000L
         private const val PREFETCH_START_DELAY_MS = 4_000L
 
+        private const val TAG = "SoftyFyPlayback"
         private const val FOREGROUND_NOTIFICATION_ID = 202605
         private const val PLAYBACK_CHANNEL_ID = "softyfy_playback"
+        private const val ACTION_TOGGLE_PLAY = "softyfy.NOTIFICATION_TOGGLE_PLAY"
+        private const val ACTION_NEXT = "softyfy.NOTIFICATION_NEXT"
+        private const val ACTION_PREVIOUS = "softyfy.NOTIFICATION_PREVIOUS"
         private const val DUCK_VOLUME = 0.25f
         private const val FOCUS_RETRY_DELAY_MS = 1_500L
         private const val FOREGROUND_KEEP_ALIVE_MS = 3_000L
@@ -149,8 +151,7 @@ class PlaybackService : MediaSessionService() {
     private var lastErrorMediaId: String? = null
     private var autoRetryCount = 0
     private var restoredPlayback = false
-    private var cachedNotification: Notification? = null
-    private var fallbackNotification: Notification? = null
+    private lateinit var sessionActivity: PendingIntent
 
     override fun onCreate() {
         super.onCreate()
@@ -203,7 +204,7 @@ class PlaybackService : MediaSessionService() {
         )
 
         // Tapping the media notification opens the app/Now Playing.
-        val sessionActivity = PendingIntent.getActivity(
+        sessionActivity = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java).apply {
@@ -246,42 +247,6 @@ class PlaybackService : MediaSessionService() {
                 })
             }
 
-        val delegateProvider = DefaultMediaNotificationProvider.Builder(this)
-            .setNotificationId(FOREGROUND_NOTIFICATION_ID)
-            .setChannelId(PLAYBACK_CHANNEL_ID)
-            .setChannelName(R.string.playback_channel_name)
-            .build()
-        delegateProvider.setSmallIcon(R.drawable.ic_notification)
-
-        // Cache Media3's rich notification so our foreground keep-alive can
-        // re-post the exact same notification if Media3 briefly demotes us.
-        val notificationProvider = object : MediaNotification.Provider {
-            override fun createNotification(
-                session: MediaSession,
-                customLayout: ImmutableList<CommandButton>,
-                actionFactory: MediaNotification.ActionFactory,
-                onNotificationChangedCallback: MediaNotification.Provider.Callback,
-            ): MediaNotification {
-                val mediaNotification = delegateProvider.createNotification(
-                    session,
-                    customLayout,
-                    actionFactory,
-                    onNotificationChangedCallback,
-                )
-                mediaNotification.notification.extras
-                    .putParcelable("android.mediaSession", session.platformToken)
-                cachedNotification = mediaNotification.notification
-                return mediaNotification
-            }
-
-            override fun handleCustomCommand(
-                session: MediaSession,
-                action: String,
-                extras: Bundle,
-            ): Boolean = delegateProvider.handleCustomCommand(session, action, extras)
-        }
-        setMediaNotificationProvider(notificationProvider)
-
         session = MediaSession.Builder(this, player)
             .setId(PLAYBACK_SESSION_ID)
             .setSessionActivity(sessionActivity)
@@ -303,58 +268,136 @@ class PlaybackService : MediaSessionService() {
         }
 
         addSession(session!!)
-        // Enter foreground immediately while the app is visible. Android 12+
-        // forbids starting a foreground service from background, so Media3's
-        // later demote/restart cycle would otherwise lose playback on lock screen.
-        fallbackNotification = buildFallbackNotification(sessionActivity)
+        // Enter foreground immediately while the app is visible. We own the
+        // media notification for the whole service lifetime so Media3 never
+        // demotes us between tracks (Android 12+ blocks FGS restart while the
+        // screen is locked) and Spotify cannot take over the lock-screen sheet.
         reassertForeground()
         startForegroundKeepAlive()
         startPlaybackPersistenceLoop()
         restorePlaybackIfNeeded()
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_TOGGLE_PLAY -> togglePlayFromNotification()
+            ACTION_NEXT -> playNext(userInitiated = true)
+            ACTION_PREVIOUS -> playPrevious()
+            else -> super.onStartCommand(intent, flags, startId)
+        }
+        reassertForeground()
+        return START_STICKY
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     /**
-     * Media3 calls stopForeground(true) whenever playbackState is IDLE or
-     * playWhenReady is false, even for a brief setMediaItem/prepare transition.
-     * Always request foreground on its updates so the notification sticks.
+     * Intentionally do NOT call super: Media3's MediaNotificationManager calls
+     * stopForeground(true) and cancels the notification whenever playbackState
+     * becomes ENDED/IDLE between tracks. Its later attempt to re-enter
+     * foreground is blocked on Android 12+ once the screen is locked, which
+     * stops playback after a few songs. We keep our own linked media
+     * notification and foreground state continuously instead.
      */
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-        super.onUpdateNotification(session, true)
-        mainHandler.post {
-            if (player.currentMediaItem != null) reassertForeground()
-        }
+        reassertForeground()
     }
 
     private fun reassertForeground() {
-        val notification = cachedNotification ?: fallbackNotification ?: return
-        runCatching { startForeground(FOREGROUND_NOTIFICATION_ID, notification) }
+        if (!::player.isInitialized) return
+        val notification = buildMediaNotification()
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    FOREGROUND_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                startForeground(FOREGROUND_NOTIFICATION_ID, notification)
+            }
+        }.onFailure { Log.e(TAG, "Failed to keep playback foreground", it) }
     }
 
     private fun startForegroundKeepAlive() {
         serviceScope.launch {
             while (isActive) {
                 delay(FOREGROUND_KEEP_ALIVE_MS)
-                if (player.currentMediaItem != null) reassertForeground()
+                reassertForeground()
             }
         }
     }
 
-    private fun buildFallbackNotification(sessionActivity: PendingIntent): Notification =
-        NotificationCompat.Builder(this, PLAYBACK_CHANNEL_ID)
+    private fun buildMediaNotification(): Notification {
+        val metadata = player.currentMediaItem?.mediaMetadata
+        val title = metadata?.title?.toString()?.takeIf { it.isNotBlank() }
+            ?: getString(R.string.app_name)
+        val artist = metadata?.artist?.toString()?.takeIf { it.isNotBlank() }
+            ?: getString(R.string.playback_channel_name)
+        val playing = player.isPlaying
+        val pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+        fun actionIntent(action: String, requestCode: Int): PendingIntent =
+            PendingIntent.getService(
+                this,
+                requestCode,
+                Intent(this, PlaybackService::class.java).setAction(action),
+                pendingIntentFlags,
+            )
+
+        fun action(icon: Int, label: String, intent: PendingIntent): Notification.Action =
+            Notification.Action.Builder(Icon.createWithResource(this, icon), label, intent).build()
+
+        val builder = Notification.Builder(this, PLAYBACK_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText("Music playback")
+            .setContentTitle(title)
+            .setContentText(artist)
             .setContentIntent(sessionActivity)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setCategory(Notification.CATEGORY_SERVICE)
-            .build()
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .addAction(action(R.drawable.ic_skip_back, "Previous", actionIntent(ACTION_PREVIOUS, 1)))
+            .addAction(
+                action(
+                    if (playing) R.drawable.ic_pause else R.drawable.ic_play,
+                    if (playing) "Pause" else "Play",
+                    actionIntent(ACTION_TOGGLE_PLAY, 2),
+                ),
+            )
+            .addAction(action(R.drawable.ic_skip_forward, "Next", actionIntent(ACTION_NEXT, 3)))
+
+        val token = session?.platformToken
+        if (token is android.media.session.MediaSession.Token) {
+            builder.setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(token)
+                    .setShowActionsInCompactView(0, 1, 2),
+            )
+        }
+        return builder.build()
+    }
+
+    private fun togglePlayFromNotification() {
+        if (player.isPlaying) {
+            applyFocusAction(focusPolicy.onUserPauseKeepFocus())
+            player.pause()
+        } else {
+            player.currentMediaItem?.mediaId?.let { mediaId ->
+                if (lastErrorMediaId == mediaId) {
+                    lastErrorMediaId = null
+                    autoRetryCount = 0
+                    invalidateStream(mediaId)
+                }
+            }
+            playWithFocus()
+        }
+    }
 
     private fun playWithFocus() {
         applyFocusAction(focusPolicy.onUserPlay())
-        if (focusPolicy.wantsPlayback && focusPolicy.focusHeld &&
+        if (focusPolicy.wantsPlayback && !focusPolicy.pausedByFocus &&
             player.playbackState != Player.STATE_IDLE && !player.isPlaying
         ) {
             player.play()
@@ -395,11 +438,13 @@ class PlaybackService : MediaSessionService() {
             AudioFocusPolicy.Action.REQUEST_FOCUS -> {
                 focusRetryJob?.cancel()
                 if (!requestAudioFocus() && focusPolicy.wantsPlayback) {
-                    // Another app may only be holding focus briefly. Retry once
-                    // before respecting its playback.
+                    // Another app or the keyguard briefly holds focus. Stay
+                    // playing ducked and keep retrying instead of pausing.
+                    player.setVolume(DUCK_VOLUME)
                     focusRetryJob = serviceScope.launch {
-                        delay(FOCUS_RETRY_DELAY_MS)
-                        if (focusPolicy.wantsPlayback && !focusPolicy.focusHeld && !requestAudioFocus()) {
+                        while (isActive && focusPolicy.wantsPlayback && !focusPolicy.focusHeld) {
+                            delay(FOCUS_RETRY_DELAY_MS)
+                            if (requestAudioFocus()) break
                             applyFocusAction(focusPolicy.onFocusRetryDenied())
                         }
                     }
@@ -409,7 +454,9 @@ class PlaybackService : MediaSessionService() {
             AudioFocusPolicy.Action.RESTORE,
             AudioFocusPolicy.Action.RESUME -> {
                 player.setVolume(1f)
-                if (focusPolicy.wantsPlayback && player.playbackState != Player.STATE_IDLE && !player.isPlaying) {
+                if (focusPolicy.wantsPlayback && !focusPolicy.pausedByFocus &&
+                    player.playbackState != Player.STATE_IDLE && !player.isPlaying
+                ) {
                     player.play()
                 }
             }

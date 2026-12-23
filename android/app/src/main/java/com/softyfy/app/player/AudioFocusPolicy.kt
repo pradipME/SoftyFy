@@ -10,10 +10,11 @@ package com.softyfy.app.player
  *
  * Policy:
  * - Phone calls/ringing: pause, then resume when focus returns.
- * - Any other transient steal (lock screen, notification, assistant): duck
- *   volume instead of pausing, and restore on GAIN.
- * - Permanent loss while music is still wanted: re-request focus shortly
- *   after; only pause if another media app actually holds it.
+ * - Any other focus steal (lock screen, notification, another media app):
+ *   duck volume instead of pausing, keep playback running, and retry focus
+ *   periodically until AUDIOFOCUS_GAIN arrives.
+ * - Explicit user pause keeps audio focus and the lock-screen sheet so
+ *   another app does not silently take over.
  */
 class AudioFocusPolicy(
     private val inCallProvider: () -> Boolean = { false },
@@ -82,7 +83,7 @@ class AudioFocusPolicy(
 
     fun onFocusLost(): Action {
         focusHeld = false
-        ducked = false
+        ducked = true
         if (!wantsPlayback) return Action.ABANDON
         if (inCallProvider()) {
             pausedByFocus = true
@@ -91,11 +92,11 @@ class AudioFocusPolicy(
         return Action.REQUEST_FOCUS
     }
 
-    /** A delayed re-request failed because another app is actively playing. */
+    /** A focus retry was denied; keep playing ducked and try again later. */
     fun onFocusRetryDenied(): Action {
         focusHeld = false
-        ducked = false
-        pausedByFocus = true
-        return Action.PAUSE
+        ducked = true
+        pausedByFocus = false
+        return Action.NONE
     }
 }

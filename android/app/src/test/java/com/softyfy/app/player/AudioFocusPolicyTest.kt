@@ -43,17 +43,19 @@ class AudioFocusPolicyTest {
     }
 
     @Test
-    fun permanent_focus_loss_retries_before_giving_up() {
+    fun permanent_focus_loss_never_pauses_music_outside_calls() {
         val policy = AudioFocusPolicy()
         policy.onUserPlay()
         policy.onFocusGranted()
 
         assertEquals(AudioFocusPolicy.Action.REQUEST_FOCUS, policy.onFocusLost())
         assertTrue(policy.wantsPlayback)
+        assertTrue(policy.ducked)
         assertFalse(policy.pausedByFocus)
 
-        assertEquals(AudioFocusPolicy.Action.PAUSE, policy.onFocusRetryDenied())
-        assertTrue(policy.pausedByFocus)
+        assertEquals(AudioFocusPolicy.Action.NONE, policy.onFocusRetryDenied())
+        assertTrue(policy.wantsPlayback)
+        assertFalse(policy.pausedByFocus)
     }
 
     @Test
