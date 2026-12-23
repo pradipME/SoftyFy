@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -88,6 +87,7 @@ class PlaybackService : MediaSessionService() {
         private const val PLACEHOLDER_HOST = "track"
         private const val CACHE_SIZE_BYTES = 300L * 1024L * 1024L
         private const val PREFETCH_WINDOW_MS = 30_000L
+        private const val PREFETCH_START_DELAY_MS = 4_000L
     }
 
     private val repository = MusicRepository()
@@ -96,6 +96,8 @@ class PlaybackService : MediaSessionService() {
     private lateinit var queue: QueueManager
     private lateinit var player: Player
     private lateinit var cache: SimpleCache
+    private lateinit var cacheDataSourceFactory: CacheDataSource.Factory
+    private lateinit var audioPrefetcher: AudioPrefetcher
     private lateinit var streamResolver: StreamResolver
     private var session: MediaSession? = null
 
@@ -127,6 +129,9 @@ class PlaybackService : MediaSessionService() {
             .setDefaultRequestProperties(
                 mapOf(TUNNEL_SKIP_HEADER to TUNNEL_SKIP_VALUE),
             )
+            .setConnectTimeoutMs(20_000)
+            .setReadTimeoutMs(30_000)
+            .setAllowCrossProtocolRedirects(true)
 
         val audioCacheDir = File(cacheDir, "audio-cache").apply { mkdirs() }
         cache = SimpleCache(
@@ -135,16 +140,25 @@ class PlaybackService : MediaSessionService() {
             StandaloneDatabaseProvider(this),
         )
 
-        val cacheFactory = CacheDataSource.Factory()
-            .setCache(cache)
-            .setUpstreamDataSourceFactory(httpFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-
-        // ResolvingDataSource sits above CacheDataSource so the cache key is the
-        // resolved stream URL (or the MediaItem's stable custom cache key).
-        val resolvingFactory = ResolvingDataSource.Factory(cacheFactory) { dataSpec ->
+        // CacheDataSource is outermost: the MediaItem's stable customCacheKey
+        // (videoId + quality) is checked BEFORE any /get-stream call. Cached
+        // songs play instantly with no network or signed-URL refresh; on a miss,
+        // ResolvingDataSource fetches a fresh URL right before the HTTP request.
+        val resolvingFactory = ResolvingDataSource.Factory(httpFactory) { dataSpec ->
             resolveDataSpec(dataSpec)
         }
+
+        cacheDataSourceFactory = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(resolvingFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR or CacheDataSource.FLAG_BLOCK_ON_CACHE)
+
+        audioPrefetcher = AudioPrefetcher(
+            cacheDataSourceFactory = cacheDataSourceFactory,
+            placeholderUri = { id -> Uri.parse("$PLACEHOLDER_SCHEME://$PLACEHOLDER_HOST/$id") },
+            cacheKey = { id, preferLow -> streamResolver.cacheKey(id, preferLow) },
+            preferLow = { preferLowQuality || !NetworkMonitor.isWifi(applicationContext) },
+        )
 
         // Tapping the media notification opens the app/Now Playing.
         val sessionActivity = PendingIntent.getActivity(
@@ -158,7 +172,7 @@ class PlaybackService : MediaSessionService() {
         )
 
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
             .build()
             .apply {
                 setAudioAttributes(
@@ -273,6 +287,25 @@ class PlaybackService : MediaSessionService() {
                 .setAvailablePlayerCommands(playerCommands)
                 .setCustomLayout(notificationLayout)
                 .build()
+        }
+
+        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+        override fun onPlayerCommandRequest(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            playerCommand: Int,
+        ): Int {
+            // Tapping Play on a song that failed with a stream error retries
+            // with a fresh /get-stream instead of replaying the stale failure.
+            if (playerCommand == Player.COMMAND_PLAY_PAUSE && !player.isPlaying) {
+                player.currentMediaItem?.mediaId?.let { mediaId ->
+                    if (lastErrorMediaId == mediaId) {
+                        lastErrorMediaId = null
+                        invalidateStream(mediaId)
+                    }
+                }
+            }
+            return super.onPlayerCommandRequest(session, controller, playerCommand)
         }
 
         override fun onCustomCommand(
@@ -403,11 +436,46 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
+    private fun isAudioCached(videoId: String): Boolean {
+        if (!::cache.isInitialized || videoId.isBlank()) return false
+        val key = streamResolver.cacheKey(
+            videoId,
+            preferLowQuality || !NetworkMonitor.isWifi(applicationContext),
+        )
+        return runCatching { cache.isCached(key, 0L, 1L) }.getOrDefault(false)
+    }
+
+    private fun invalidateStream(videoId: String) {
+        streamResolver.invalidate(videoId)
+        if (::cache.isInitialized) {
+            val preferLow = preferLowQuality || !NetworkMonitor.isWifi(applicationContext)
+            runCatching {
+                cache.getCachedSpans(streamResolver.cacheKey(videoId, preferLow))
+                    .forEach { cache.removeSpan(it) }
+            }
+        }
+    }
+
     private fun resolveAndPlay(song: Song) {
         selectionGeneration += 1
         val generation = selectionGeneration
         selectionResolveJob?.cancel()
+        prefetchJob?.cancel()
+        lastErrorMediaId = null
         PendingPlayerSelection.song = song
+
+        // A cached song needs no /get-stream call at all: CacheDataSource can
+        // serve it straight from disk with the stable customCacheKey.
+        if (isAudioCached(song.videoId)) {
+            PendingPlayerSelection.song = null
+            restoredPlayback = true
+            player.setMediaItem(buildMediaItem(song))
+            player.prepare()
+            player.play()
+            startPrefetchLoop()
+            return
+        }
+
         // Keep the current ExoPlayer item audible while the newly selected
         // track's short-lived URL is fetched, matching the PWA's load-then-swap flow.
         selectionResolveJob = serviceScope.launch {
@@ -418,6 +486,7 @@ class PlaybackService : MediaSessionService() {
             if (resolved.isFailure) {
                 PendingPlayerSelection.song = null
                 lastErrorMediaId = song.videoId
+                showStreamError(song.videoId)
                 return@launch
             }
             PendingPlayerSelection.song = null
@@ -451,13 +520,37 @@ class PlaybackService : MediaSessionService() {
         player.repeatMode = Player.REPEAT_MODE_OFF
     }
 
+    private var radioPendingFor: String? = null
+
     private fun playNext(userInitiated: Boolean = false) {
-        val index = queue.nextIndex(userInitiated) ?: run {
-            player.stop()
+        val index = queue.nextIndex(userInitiated)
+        if (index != null) {
+            queue.moveTo(index)
+            queue.current()?.let(::resolveAndPlay)
             return
         }
-        queue.moveTo(index)
-        queue.current()?.let(::resolveAndPlay)
+        // Natural end of a Home/Search queue: fetch related songs and keep
+        // playing (one attempt only, so a failed /radio call cannot loop).
+        val current = queue.current()
+        if (!userInitiated && queue.repeat == QueueManager.RepeatMode.OFF &&
+            current != null && radioPendingFor != current.videoId
+        ) {
+            radioPendingFor = current.videoId
+            serviceScope.launch(Dispatchers.IO) {
+                val related = runCatching { repository.radio(current.videoId) }.getOrNull().orEmpty()
+                withContext(Dispatchers.Main) {
+                    radioPendingFor = null
+                    val added = queue.appendUnique(related, limit = 40)
+                    if (added > 0 && queue.current()?.videoId == current.videoId) {
+                        playNext(userInitiated = false)
+                    } else {
+                        player.stop()
+                    }
+                }
+            }
+            return
+        }
+        player.stop()
     }
 
     private fun playPrevious() {
@@ -473,25 +566,28 @@ class PlaybackService : MediaSessionService() {
     private fun startPrefetchLoop() {
         prefetchJob?.cancel()
         prefetchJob = serviceScope.launch {
+            // Start warming the next song's audio right away, not just 30s
+            // before the end, so track switches have no buffering gap.
+            delay(PREFETCH_START_DELAY_MS)
+            prefetchNext(force = false)
             while (isActive) {
                 delay(2_000L)
                 val duration = player.duration
                 if (!player.isPlaying || duration == C.TIME_UNSET || duration <= 0L) continue
 
                 if (duration - player.currentPosition <= PREFETCH_WINDOW_MS) {
-                    prefetchNext()
+                    prefetchNext(force = true)
                     break
                 }
             }
         }
     }
 
-    private fun prefetchNext() {
-        serviceScope.launch(Dispatchers.IO) {
-            val index = queue.nextIndex(userInitiated = true) ?: return@launch
-            val next = queue.snapshot().getOrNull(index) ?: return@launch
-            streamResolver.prefetch(next.videoId)
-        }
+    private suspend fun prefetchNext(force: Boolean = false) {
+        val index = queue.nextIndex(userInitiated = true) ?: return
+        val next = queue.snapshot().getOrNull(index) ?: return
+        if (!force && isAudioCached(next.videoId)) return
+        audioPrefetcher.prefetch(next.videoId)
     }
 
     private fun startPlaybackPersistenceLoop() {
@@ -552,12 +648,17 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun handlePlayerError(error: PlaybackException) {
-        if (error.errorCode != PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) return
+        val recoverable = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+        if (!recoverable) return
         val mediaId = player.currentMediaItem?.mediaId ?: return
 
         if (lastErrorMediaId != mediaId) {
             lastErrorMediaId = mediaId
-            streamResolver.invalidate(mediaId)
+            invalidateStream(mediaId)
             player.prepare()
             player.play()
         } else {
@@ -567,7 +668,9 @@ class PlaybackService : MediaSessionService() {
 
     private fun showStreamError(mediaId: String) {
         val index = player.currentMediaItemIndex
-        val current = player.getMediaItemAt(index) ?: return
+        if (index < 0) return
+        val current = runCatching { player.getMediaItemAt(index) }.getOrNull() ?: return
+        if (current.mediaId != mediaId) return
         val old = current.mediaMetadata
 
         val errorMetadata = MediaMetadata.Builder()

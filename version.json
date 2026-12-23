@@ -1,6 +1,6 @@
 {
-  "versionCode": 4,
-  "versionName": "0.4.0-native",
-  "notes": "Matched the Android launcher icon to the SoftyFy PWA logo.",
+  "versionCode": 5,
+  "versionName": "0.5.0-native",
+  "notes": "Song audio cache fix, next-track pre-buffering, and Home feed song loading fixes.",
   "apkUrl": "https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk"
 }

@@ -150,7 +150,7 @@ fun SearchScreen(
         val controller = controllerState.value ?: return
         if (queue.isEmpty()) return
         val safe = index.coerceIn(queue.indices)
-        controller.playSong(queue[safe], queue, safe, recommendationQueue = true)
+        controller.playSong(queue[safe], queue, safe, recommendationQueue = false)
     }
 
     val songs = results.value?.songs?.map(Song::from).orEmpty()
