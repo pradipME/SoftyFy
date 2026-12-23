@@ -1,9 +1,19 @@
 package com.softyfy.app.player
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -20,12 +30,14 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.softyfy.app.MainActivity
@@ -88,6 +100,13 @@ class PlaybackService : MediaSessionService() {
         private const val CACHE_SIZE_BYTES = 300L * 1024L * 1024L
         private const val PREFETCH_WINDOW_MS = 30_000L
         private const val PREFETCH_START_DELAY_MS = 4_000L
+
+        private const val FOREGROUND_NOTIFICATION_ID = 202605
+        private const val PLAYBACK_CHANNEL_ID = "softyfy_playback"
+        private const val DUCK_VOLUME = 0.25f
+        private const val FOCUS_RETRY_DELAY_MS = 1_500L
+        private const val FOREGROUND_KEEP_ALIVE_MS = 3_000L
+        private const val MAX_AUTO_ERROR_RETRIES = 2
     }
 
     private val repository = MusicRepository()
@@ -102,19 +121,42 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var audioManager: AudioManager
+    private val focusPolicy = AudioFocusPolicy {
+        audioManager.mode == AudioManager.MODE_IN_CALL ||
+            audioManager.mode == AudioManager.MODE_RINGTONE
+    }
+    private val focusRequest: AudioFocusRequest by lazy {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(::onAudioFocusChange, mainHandler)
+            .build()
+    }
 
     @Volatile
     private var preferLowQuality = false
     private var prefetchJob: Job? = null
     private var selectionResolveJob: Job? = null
+    private var focusRetryJob: Job? = null
     private var selectionGeneration = 0
     private var lastErrorMediaId: String? = null
+    private var autoRetryCount = 0
     private var restoredPlayback = false
+    private var cachedNotification: Notification? = null
+    private var fallbackNotification: Notification? = null
 
     override fun onCreate() {
         super.onCreate()
 
         prefs = PrefsDataStore(applicationContext)
+        audioManager = getSystemService(AudioManager::class.java)
         queue = QueueManager()
         streamResolver = StreamResolver(
             fetch = { id -> repository.resolveStreamBlocking(id) },
@@ -180,7 +222,7 @@ class PlaybackService : MediaSessionService() {
                         .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                         .setUsage(C.USAGE_MEDIA)
                         .build(),
-                    true, // audio focus: calls/notifications pause and resume playback
+                    false, // audio focus managed by focusPolicy (duck instead of pausing on lock screen)
                 )
                 setWakeMode(C.WAKE_MODE_NETWORK)
                 setHandleAudioBecomingNoisy(true)
@@ -191,7 +233,11 @@ class PlaybackService : MediaSessionService() {
                     }
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        if (isPlaying) startPrefetchLoop()
+                        if (isPlaying) {
+                            lastErrorMediaId = null
+                            autoRetryCount = 0
+                            startPrefetchLoop()
+                        }
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
@@ -200,10 +246,40 @@ class PlaybackService : MediaSessionService() {
                 })
             }
 
-        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+        val delegateProvider = DefaultMediaNotificationProvider.Builder(this)
+            .setNotificationId(FOREGROUND_NOTIFICATION_ID)
+            .setChannelId(PLAYBACK_CHANNEL_ID)
             .setChannelName(R.string.playback_channel_name)
             .build()
-        notificationProvider.setSmallIcon(R.drawable.ic_notification)
+        delegateProvider.setSmallIcon(R.drawable.ic_notification)
+
+        // Cache Media3's rich notification so our foreground keep-alive can
+        // re-post the exact same notification if Media3 briefly demotes us.
+        val notificationProvider = object : MediaNotification.Provider {
+            override fun createNotification(
+                session: MediaSession,
+                customLayout: ImmutableList<CommandButton>,
+                actionFactory: MediaNotification.ActionFactory,
+                onNotificationChangedCallback: MediaNotification.Provider.Callback,
+            ): MediaNotification {
+                val mediaNotification = delegateProvider.createNotification(
+                    session,
+                    customLayout,
+                    actionFactory,
+                    onNotificationChangedCallback,
+                )
+                mediaNotification.notification.extras
+                    .putParcelable("android.mediaSession", session.platformToken)
+                cachedNotification = mediaNotification.notification
+                return mediaNotification
+            }
+
+            override fun handleCustomCommand(
+                session: MediaSession,
+                action: String,
+                extras: Bundle,
+            ): Boolean = delegateProvider.handleCustomCommand(session, action, extras)
+        }
         setMediaNotificationProvider(notificationProvider)
 
         session = MediaSession.Builder(this, player)
@@ -212,12 +288,142 @@ class PlaybackService : MediaSessionService() {
             .setCallback(SessionCallback())
             .build()
 
+        val notificationManager = getSystemService(NotificationManager::class.java)
+        if (notificationManager.getNotificationChannel(PLAYBACK_CHANNEL_ID) == null) {
+            notificationManager.createNotificationChannel(
+                NotificationChannel(
+                    PLAYBACK_CHANNEL_ID,
+                    getString(R.string.playback_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    setShowBadge(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                },
+            )
+        }
+
         addSession(session!!)
+        // Enter foreground immediately while the app is visible. Android 12+
+        // forbids starting a foreground service from background, so Media3's
+        // later demote/restart cycle would otherwise lose playback on lock screen.
+        fallbackNotification = buildFallbackNotification(sessionActivity)
+        reassertForeground()
+        startForegroundKeepAlive()
         startPlaybackPersistenceLoop()
         restorePlaybackIfNeeded()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    /**
+     * Media3 calls stopForeground(true) whenever playbackState is IDLE or
+     * playWhenReady is false, even for a brief setMediaItem/prepare transition.
+     * Always request foreground on its updates so the notification sticks.
+     */
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        super.onUpdateNotification(session, true)
+        mainHandler.post {
+            if (player.currentMediaItem != null) reassertForeground()
+        }
+    }
+
+    private fun reassertForeground() {
+        val notification = cachedNotification ?: fallbackNotification ?: return
+        runCatching { startForeground(FOREGROUND_NOTIFICATION_ID, notification) }
+    }
+
+    private fun startForegroundKeepAlive() {
+        serviceScope.launch {
+            while (isActive) {
+                delay(FOREGROUND_KEEP_ALIVE_MS)
+                if (player.currentMediaItem != null) reassertForeground()
+            }
+        }
+    }
+
+    private fun buildFallbackNotification(sessionActivity: PendingIntent): Notification =
+        NotificationCompat.Builder(this, PLAYBACK_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText("Music playback")
+            .setContentIntent(sessionActivity)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .build()
+
+    private fun playWithFocus() {
+        applyFocusAction(focusPolicy.onUserPlay())
+        if (focusPolicy.wantsPlayback && focusPolicy.focusHeld &&
+            player.playbackState != Player.STATE_IDLE && !player.isPlaying
+        ) {
+            player.play()
+        }
+    }
+
+    private fun pauseWithFocusAbandon() {
+        applyFocusAction(focusPolicy.onUserPauseKeepFocus())
+        if (player.isPlaying) player.pause()
+    }
+
+    private fun requestAudioFocus(): Boolean = runCatching {
+        audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }.getOrDefault(false)
+
+    private fun onAudioFocusChange(focusChange: Int) {
+        val action = when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE -> focusPolicy.onFocusGranted()
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> focusPolicy.onFocusLostTransient(
+                focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
+            )
+
+            AudioManager.AUDIOFOCUS_LOSS -> focusPolicy.onFocusLost()
+
+            else -> AudioFocusPolicy.Action.NONE
+        }
+        applyFocusAction(action)
+    }
+
+    private fun applyFocusAction(action: AudioFocusPolicy.Action) {
+        when (action) {
+            AudioFocusPolicy.Action.NONE -> Unit
+            AudioFocusPolicy.Action.REQUEST_FOCUS -> {
+                focusRetryJob?.cancel()
+                if (!requestAudioFocus() && focusPolicy.wantsPlayback) {
+                    // Another app may only be holding focus briefly. Retry once
+                    // before respecting its playback.
+                    focusRetryJob = serviceScope.launch {
+                        delay(FOCUS_RETRY_DELAY_MS)
+                        if (focusPolicy.wantsPlayback && !focusPolicy.focusHeld && !requestAudioFocus()) {
+                            applyFocusAction(focusPolicy.onFocusRetryDenied())
+                        }
+                    }
+                }
+            }
+            AudioFocusPolicy.Action.DUCK -> player.setVolume(DUCK_VOLUME)
+            AudioFocusPolicy.Action.RESTORE,
+            AudioFocusPolicy.Action.RESUME -> {
+                player.setVolume(1f)
+                if (focusPolicy.wantsPlayback && player.playbackState != Player.STATE_IDLE && !player.isPlaying) {
+                    player.play()
+                }
+            }
+            AudioFocusPolicy.Action.PAUSE -> {
+                player.setVolume(1f)
+                if (player.isPlaying) player.pause()
+            }
+            AudioFocusPolicy.Action.ABANDON -> {
+                focusRetryJob?.cancel()
+                player.setVolume(1f)
+                runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
+            }
+        }
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Deliberately keep playback alive when the app is swiped from Recents.
@@ -227,6 +433,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         persistPlayback()
+        focusRetryJob?.cancel()
+        runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
         prefetchJob?.cancel()
         serviceScope.cancel()
         if (::cache.isInitialized) cache.release()
@@ -295,14 +503,21 @@ class PlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
             playerCommand: Int,
         ): Int {
-            // Tapping Play on a song that failed with a stream error retries
-            // with a fresh /get-stream instead of replaying the stale failure.
-            if (playerCommand == Player.COMMAND_PLAY_PAUSE && !player.isPlaying) {
-                player.currentMediaItem?.mediaId?.let { mediaId ->
-                    if (lastErrorMediaId == mediaId) {
-                        lastErrorMediaId = null
-                        invalidateStream(mediaId)
+            // Explicit play/pause from the app, notification or lock screen.
+            // Track user intent so a transient system focus loss cannot pause
+            // a song the user still wants to hear.
+            if (playerCommand == Player.COMMAND_PLAY_PAUSE) {
+                if (player.isPlaying) {
+                    applyFocusAction(focusPolicy.onUserPauseKeepFocus())
+                } else {
+                    player.currentMediaItem?.mediaId?.let { mediaId ->
+                        if (lastErrorMediaId == mediaId) {
+                            lastErrorMediaId = null
+                            autoRetryCount = 0
+                            invalidateStream(mediaId)
+                        }
                     }
+                    playWithFocus()
                 }
             }
             return super.onPlayerCommandRequest(session, controller, playerCommand)
@@ -369,7 +584,11 @@ class PlaybackService : MediaSessionService() {
                         resolveAndPlay(selected)
                         val positionMs = args.getLong(EXTRA_POSITION_MS, 0L)
                         if (positionMs > 0L) player.seekTo(positionMs)
-                        if (!args.getBoolean(EXTRA_PLAYING, true)) player.pause()
+                        if (!args.getBoolean(EXTRA_PLAYING, true)) {
+                            pauseWithFocusAbandon()
+                        } else {
+                            playWithFocus()
+                        }
                     }
                 }
 
@@ -471,7 +690,7 @@ class PlaybackService : MediaSessionService() {
             restoredPlayback = true
             player.setMediaItem(buildMediaItem(song))
             player.prepare()
-            player.play()
+            playWithFocus()
             startPrefetchLoop()
             return
         }
@@ -494,7 +713,7 @@ class PlaybackService : MediaSessionService() {
             restoredPlayback = true
             player.setMediaItem(buildMediaItem(song))
             player.prepare()
-            player.play()
+            playWithFocus()
             startPrefetchLoop()
         }
         if (queue.recommendationQueue) loadRelatedSongs(song)
@@ -612,7 +831,7 @@ class PlaybackService : MediaSessionService() {
             player.setMediaItem(buildMediaItem(song))
             player.seekTo(state?.positionMs?.coerceAtLeast(0L) ?: 0L)
             player.prepare()
-            if (state?.playing == true) player.play() else player.pause()
+            if (state?.playing == true) playWithFocus() else pauseWithFocusAbandon()
             restoredPlayback = true
             if (player.isPlaying) startPrefetchLoop()
         }
@@ -658,9 +877,15 @@ class PlaybackService : MediaSessionService() {
 
         if (lastErrorMediaId != mediaId) {
             lastErrorMediaId = mediaId
+            autoRetryCount = 1
             invalidateStream(mediaId)
             player.prepare()
-            player.play()
+            playWithFocus()
+        } else if (autoRetryCount < MAX_AUTO_ERROR_RETRIES) {
+            autoRetryCount += 1
+            invalidateStream(mediaId)
+            player.prepare()
+            playWithFocus()
         } else {
             showStreamError(mediaId)
         }
@@ -688,6 +913,6 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player.replaceMediaItem(index, errorItem)
-        player.pause()
+        pauseWithFocusAbandon()
     }
 }

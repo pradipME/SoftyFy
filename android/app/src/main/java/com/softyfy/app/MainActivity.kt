@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
+import com.softyfy.app.player.PlaybackService
 import com.softyfy.app.ui.navigation.AppNav
 import com.softyfy.app.ui.theme.SoftyFyTheme
 
@@ -21,6 +22,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Start the playback service as a foreground service while the app is
+        // visible so Android 12+ never blocks a foreground restart after the
+        // screen locks or the user switches apps.
+        ContextCompat.startForegroundService(
+            this,
+            Intent(this, PlaybackService::class.java),
+        )
 
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&

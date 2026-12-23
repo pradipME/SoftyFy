@@ -2,7 +2,7 @@
 
 Kotlin + Jetpack Compose + Media3/ExoPlayer. **WebView wrapper nahi.**
 
-> Status: Phase 0 → Phase 6 local complete. Abhi tak push nahi kiya gaya.
+> Status: Phase 0 → Phase 6 complete, `main` par push ho chuka hai.
 
 ## Backend
 
