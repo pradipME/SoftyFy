@@ -294,7 +294,7 @@ YDL_OPTS = {
     'no_warnings': True,
     'ignoreerrors': True,
     'source_address': '0.0.0.0',
-    'socket_timeout': 30,
+    'socket_timeout': 20,
 }
 
 
@@ -336,6 +336,9 @@ MIN_YTDLP_VERSION = (2026, 8, 19)
 _last_ytdlp_upgrade = 0.0
 _ytdlp_upgrade_lock = threading.Lock()
 _last_stream_error = None
+_last_stream_status = None
+_last_stream_ms = None
+STREAM_EXTRACTION_DEADLINE_SECONDS = 40
 
 
 def _version_tuple(text):
@@ -435,10 +438,18 @@ def _in_process_extract(video_id, extra_opts=None):
 
 
 def _extract_stream_info(video_id):
-    """Extract audio formats with real error reporting and an upgrade for old yt-dlp."""
-    global _last_stream_error
+    """Extract audio formats with a hard deadline and real error reporting."""
+    global _last_stream_error, _last_stream_status, _last_stream_ms
+    started = time.monotonic()
+
+    def elapsed():
+        return time.monotonic() - started
+
     cached = _stream_cache_get(video_id)
     if cached is not None:
+        _last_stream_status = 'cache'
+        _last_stream_ms = 0
+        _last_stream_error = None
         return cached
 
     version = _ytdlp_version()
@@ -446,25 +457,33 @@ def _extract_stream_info(video_id):
     if version == 'unknown' or _version_tuple(version) < MIN_YTDLP_VERSION:
         logger.warning('yt-dlp %s is outdated; upgrading before stream extraction', version)
         _upgrade_ytdlp(force=True)
-        try:
-            info = _subprocess_extract(video_id)
-            if info and info.get('formats'):
-                _stream_cache_set(video_id, info)
-                _last_stream_error = None
-                return info
-            errors.append('no formats in yt-dlp output')
-        except Exception as e:
-            errors.append(str(e))
+        if elapsed() < STREAM_EXTRACTION_DEADLINE_SECONDS:
+            try:
+                info = _subprocess_extract(video_id)
+                if info and info.get('formats'):
+                    _stream_cache_set(video_id, info)
+                    _last_stream_status = 'ok'
+                    _last_stream_ms = int(elapsed() * 1000)
+                    _last_stream_error = None
+                    return info
+                errors.append('no formats in yt-dlp output')
+            except Exception as e:
+                errors.append(str(e))
 
     client_variants = [
         None,
         {'extractor_args': {'youtube': {'player_client': ['android_vr', 'tv', 'web_safari']}}},
     ]
     for opts in client_variants:
+        if elapsed() >= STREAM_EXTRACTION_DEADLINE_SECONDS:
+            errors.append('extraction deadline reached')
+            break
         try:
             info = _in_process_extract(video_id, opts)
             if info and info.get('formats'):
                 _stream_cache_set(video_id, info)
+                _last_stream_status = 'ok'
+                _last_stream_ms = int(elapsed() * 1000)
                 _last_stream_error = None
                 return info
             errors.append('yt-dlp returned no info')
@@ -473,6 +492,8 @@ def _extract_stream_info(video_id):
 
     message = '; '.join(dict.fromkeys(errors)) or 'yt-dlp extraction failed'
     _last_stream_error = message[:500]
+    _last_stream_status = 'error'
+    _last_stream_ms = int(elapsed() * 1000)
     raise RuntimeError(message)
 
 
@@ -484,6 +505,8 @@ def health_check():
         "service": "SoftyFy YouTube Music Backend",
         "version": "autoupdate-test-1",
         "yt_dlp_version": _ytdlp_version(),
+        "last_stream_status": _last_stream_status,
+        "last_stream_ms": _last_stream_ms,
         "last_stream_error": _last_stream_error,
     })
 
