@@ -155,6 +155,7 @@ fun HomeScreen(
     val loading = remember { mutableStateOf(false) }
     val recommendations = remember { mutableStateOf<List<HomeRecommendation>>(emptyList()) }
     val albumShelves = remember { mutableStateOf<List<HomeAlbumShelf>>(emptyList()) }
+    val pullDistance = remember { mutableStateOf(0f) }
 
     fun refreshHome() {
         if (refreshing.value) return
@@ -354,23 +355,42 @@ fun HomeScreen(
                     onVerticalDrag = { change, amount ->
                         if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 && amount > 0) {
                             drag += amount
+                            pullDistance.value = drag
                             change.consume()
                         }
                     },
                     onDragEnd = {
                         if (drag > 85f) refreshHome()
                         drag = 0f
+                        pullDistance.value = 0f
                     },
-                    onDragCancel = { drag = 0f },
+                    onDragCancel = {
+                        drag = 0f
+                        pullDistance.value = 0f
+                    },
                 )
             },
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        if (refreshing.value) {
+        if (refreshing.value || pullDistance.value > 0f) {
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(color = SoftyFyColors.Accent, modifier = Modifier.size(18.dp))
-                    Text("  Refreshing your mix", color = SoftyFyColors.Muted, fontSize = 11.sp)
+                    if (refreshing.value) {
+                        CircularProgressIndicator(color = SoftyFyColors.Accent, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("  Refreshing your mix", color = SoftyFyColors.Muted, fontSize = 11.sp)
+                    } else {
+                        CircularProgressIndicator(
+                            progress = { (pullDistance.value / 85f).coerceIn(0f, 1f) },
+                            color = SoftyFyColors.Accent,
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Text(
+                            if (pullDistance.value >= 85f) "  Release to refresh" else "  Pull down to refresh",
+                            color = SoftyFyColors.Muted,
+                            fontSize = 11.sp,
+                        )
+                    }
                 }
             }
         }
@@ -378,30 +398,15 @@ fun HomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    HOME_FILTERS.forEach { label ->
-                        MetroChip(
-                            label = label,
-                            selected = filter.value == label,
-                            onClick = { if (label != filter.value) selectFilter(label) },
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier.padding(start = 6.dp).size(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(SoftyFyColors.SurfaceAlt)
-                        .clickable(enabled = !refreshing.value, onClick = ::refreshHome),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (refreshing.value) CircularProgressIndicator(color = SoftyFyColors.Accent, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    else Text("↻", color = SoftyFyColors.Fg, fontSize = 24.sp)
+                HOME_FILTERS.forEach { label ->
+                    MetroChip(
+                        label = label,
+                        selected = filter.value == label,
+                        onClick = { if (label != filter.value) selectFilter(label) },
+                    )
                 }
             }
         }

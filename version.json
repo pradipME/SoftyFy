@@ -1,6 +1,6 @@
 {
-  "versionCode": 8,
-  "versionName": "0.8.0-native",
-  "notes": "Added Auto/High/Low streaming quality with automatic low-bitrate fallback, Home refresh button, smoother volume control, and fixed unavailable-track skipping.",
+  "versionCode": 9,
+  "versionName": "0.9.0-native",
+  "notes": "Replaced the Home refresh button with pull-down-to-refresh and fixed the MiniPlayer overlap/glitch when starting a song from an album or artist page.",
   "apkUrl": "https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk"
 }

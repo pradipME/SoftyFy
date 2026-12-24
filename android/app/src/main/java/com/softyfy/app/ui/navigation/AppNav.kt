@@ -3,6 +3,8 @@ package com.softyfy.app.ui.navigation
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
@@ -38,7 +40,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -79,6 +83,13 @@ private val BOTTOM_TABS = listOf(
 @Composable
 fun AppNav(nowPlayingRequest: Int = 0) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val bottomBarHeight = remember { mutableStateOf(0.dp) }
+    val detailBottomPadding by animateDpAsState(
+        targetValue = if (bottomBarHeight.value > 0.dp) bottomBarHeight.value else 150.dp,
+        animationSpec = tween(180),
+        label = "detailBottomPadding",
+    )
     val controllerState = rememberMediaController()
     val playerUi = rememberPlayerUi(controllerState)
     val roomVm: RoomViewModel = viewModel()
@@ -174,7 +185,11 @@ fun AppNav(nowPlayingRequest: Int = 0) {
                 }
             },
             bottomBar = {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .background(SoftyFyColors.Base)
+                        .onSizeChanged { size -> bottomBarHeight.value = with(density) { size.height.toDp() } },
+                ) {
                     Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                         val mediaId = playerUi.mediaId
                         val currentSong = Song(
@@ -346,6 +361,9 @@ fun AppNav(nowPlayingRequest: Int = 0) {
             }
         }
 
+        // Detail sits over the tabs, ending exactly where the measured bottomBar
+        // (MiniPlayer + NavigationBar) begins, so starting playback from an album
+        // never covers or clips the MiniPlayer.
         detail.value?.let { target ->
             DetailScreen(
                 target = target,
@@ -357,7 +375,7 @@ fun AppNav(nowPlayingRequest: Int = 0) {
                 isPlaying = playerUi.isPlaying,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 150.dp)
+                    .padding(bottom = detailBottomPadding)
                     .background(SoftyFyColors.Base),
             )
         }
