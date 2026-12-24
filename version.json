@@ -1,6 +1,6 @@
 {
-  "versionCode": 7,
-  "versionName": "0.7.0-native",
-  "notes": "Fixed lock-screen playback pausing after a few songs: continuous foreground media service, typed mediaPlayback foreground, and duck-instead-of-pause audio focus.",
+  "versionCode": 8,
+  "versionName": "0.8.0-native",
+  "notes": "Added Auto/High/Low streaming quality with automatic low-bitrate fallback, Home refresh button, smoother volume control, and fixed unavailable-track skipping.",
   "apkUrl": "https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk"
 }

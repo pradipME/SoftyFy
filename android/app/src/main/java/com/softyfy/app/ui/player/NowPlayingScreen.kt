@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.session.MediaController
 import com.softyfy.app.R
 import com.softyfy.app.data.local.PrefsDataStore
+import com.softyfy.app.data.local.StreamingQuality
 import com.softyfy.app.ui.components.CoverImage
 import com.softyfy.app.ui.components.PwaIcon
 import com.softyfy.app.ui.theme.SoftyFyColors
@@ -65,11 +66,11 @@ fun NowPlayingScreen(
     val context = LocalContext.current
     val prefs = remember { PrefsDataStore(context) }
     val scope = rememberCoroutineScope()
-    val preferLow = remember { mutableStateOf(false) }
+    val quality = remember { mutableStateOf(StreamingQuality.AUTO) }
     val showOptions = remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        prefs.preferLowQuality.collect { preferLow.value = it }
+        prefs.streamingQuality.collect { quality.value = it }
     }
 
     Box(
@@ -407,16 +408,22 @@ fun NowPlayingScreen(
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = {
-                        val next = !preferLow.value
-                        preferLow.value = next
-                        scope.launch { prefs.setPreferLowQuality(next) }
-                    }) {
-                        Text(
-                            if (preferLow.value) "Low (forced)" else "Auto",
-                            color = SoftyFyColors.Accent,
-                            fontSize = 12.sp,
-                        )
+                    listOf(StreamingQuality.AUTO, StreamingQuality.HIGH, StreamingQuality.LOW).forEach { option ->
+                        val selected = quality.value == option
+                        TextButton(
+                            onClick = {
+                                quality.value = option
+                                scope.launch { prefs.setStreamingQuality(option) }
+                            },
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 7.dp, vertical = 0.dp),
+                        ) {
+                            Text(
+                                option.name.lowercase().replaceFirstChar { it.uppercase() },
+                                color = if (selected) SoftyFyColors.Accent else Color(0xFF9C9C9C),
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        }
                     }
                 }
                 Row(
@@ -435,7 +442,7 @@ fun NowPlayingScreen(
                         size = 20.dp,
                     )
                     androidx.compose.material3.Slider(
-                        value = if (ui.muted) 0f else 1f,
+                        value = ui.volume,
                         onValueChange = { controller?.setVolume(it) },
                         modifier = Modifier.weight(1f),
                     )

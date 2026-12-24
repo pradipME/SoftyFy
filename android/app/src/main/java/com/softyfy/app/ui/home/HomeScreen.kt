@@ -156,6 +156,22 @@ fun HomeScreen(
     val recommendations = remember { mutableStateOf<List<HomeRecommendation>>(emptyList()) }
     val albumShelves = remember { mutableStateOf<List<HomeAlbumShelf>>(emptyList()) }
 
+    fun refreshHome() {
+        if (refreshing.value) return
+        refreshing.value = true
+        repository.clearMemoryCache()
+        homeFeedCache.clear()
+        charts.value = null
+        releases.value = null
+        categories.value = null
+        recommendations.value = emptyList()
+        albumShelves.value = emptyList()
+        feedLoading.value = true
+        albumLoading.value = true
+        filter.value = "For you"
+        refreshToken.intValue++
+    }
+
     LaunchedEffect(refreshToken.intValue) {
         refreshing.value = refreshToken.intValue > 0
         // Cold start: show the last saved Home songs immediately, then refresh.
@@ -180,10 +196,6 @@ fun HomeScreen(
                     "Server: ${health.status ?: "unknown"} · version: ${health.version ?: "-"}"
                 }
                 .getOrElse { "Server off: ${it.message ?: "unknown error"}" }
-        }
-        launch {
-            kotlinx.coroutines.delay(350)
-            refreshing.value = false
         }
         // Cap parallel tunnel requests to 3 so the Home feed stays responsive.
         val gate = Semaphore(3)
@@ -226,6 +238,7 @@ fun HomeScreen(
             if (loadedRecommendations.isNotEmpty()) recommendations.value = loadedRecommendations
             feedLoading.value = false
             albumLoading.value = false
+            refreshing.value = false
             if (loadedCharts != null || loadedRecommendations.isNotEmpty()) {
                 homeFeedCache.save(
                     HomeFeedSnapshot(
@@ -345,19 +358,7 @@ fun HomeScreen(
                         }
                     },
                     onDragEnd = {
-                        if (drag > 85f && !refreshing.value) {
-                            repository.clearMemoryCache()
-                            homeFeedCache.clear()
-                            charts.value = null
-                            releases.value = null
-                            categories.value = null
-                            recommendations.value = emptyList()
-                            albumShelves.value = emptyList()
-                            feedLoading.value = true
-                            albumLoading.value = true
-                            filter.value = "For you"
-                            refreshToken.intValue++
-                        }
+                        if (drag > 85f) refreshHome()
                         drag = 0f
                     },
                     onDragCancel = { drag = 0f },
@@ -377,15 +378,30 @@ fun HomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                HOME_FILTERS.forEach { label ->
-                    MetroChip(
-                        label = label,
-                        selected = filter.value == label,
-                        onClick = { if (label != filter.value) selectFilter(label) },
-                    )
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HOME_FILTERS.forEach { label ->
+                        MetroChip(
+                            label = label,
+                            selected = filter.value == label,
+                            onClick = { if (label != filter.value) selectFilter(label) },
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier.padding(start = 6.dp).size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SoftyFyColors.SurfaceAlt)
+                        .clickable(enabled = !refreshing.value, onClick = ::refreshHome),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (refreshing.value) CircularProgressIndicator(color = SoftyFyColors.Accent, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text("↻", color = SoftyFyColors.Fg, fontSize = 24.sp)
                 }
             }
         }

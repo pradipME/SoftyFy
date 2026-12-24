@@ -357,6 +357,7 @@ fun AppNav(nowPlayingRequest: Int = 0) {
                 isPlaying = playerUi.isPlaying,
                 modifier = Modifier
                     .fillMaxSize()
+                    .padding(bottom = 150.dp)
                     .background(SoftyFyColors.Base),
             )
         }

@@ -21,7 +21,7 @@ class AudioPrefetcher(
     private val cacheDataSourceFactory: CacheDataSource.Factory,
     private val placeholderUri: (String) -> Uri,
     private val cacheKey: (String, Boolean) -> String,
-    private val preferLow: () -> Boolean,
+    private val preferLow: (String) -> Boolean,
 ) {
     suspend fun prefetch(videoId: String, maxBytes: Long = DEFAULT_MAX_BYTES): Boolean =
         withContext(Dispatchers.IO) {
@@ -30,7 +30,7 @@ class AudioPrefetcher(
             try {
                 val spec = DataSpec.Builder()
                     .setUri(placeholderUri(videoId))
-                    .setKey(cacheKey(videoId, preferLow()))
+                    .setKey(cacheKey(videoId, preferLow(videoId)))
                     .build()
                 source.open(spec)
                 val buffer = ByteArray(64 * 1024)

@@ -43,6 +43,7 @@ import com.softyfy.app.R
 import com.softyfy.app.data.api.ApiClient
 import com.softyfy.app.data.local.PersistedPlayback
 import com.softyfy.app.data.local.PrefsDataStore
+import com.softyfy.app.data.local.StreamingQuality
 import com.softyfy.app.data.model.Song
 import com.softyfy.app.data.repository.MusicRepository
 import com.softyfy.app.ui.player.PendingPlayerSelection
@@ -98,6 +99,7 @@ class PlaybackService : MediaSessionService() {
         private const val CACHE_SIZE_BYTES = 300L * 1024L * 1024L
         private const val PREFETCH_WINDOW_MS = 30_000L
         private const val PREFETCH_START_DELAY_MS = 4_000L
+        private const val HIGH_QUALITY_BUFFER_FALLBACK_MS = 8_000L
 
         private const val TAG = "SoftyFyPlayback"
         private const val FOREGROUND_NOTIFICATION_ID = 202605
@@ -109,6 +111,7 @@ class PlaybackService : MediaSessionService() {
         private const val FOCUS_RETRY_DELAY_MS = 1_500L
         private const val FOREGROUND_KEEP_ALIVE_MS = 3_000L
         private const val MAX_AUTO_ERROR_RETRIES = 2
+        private const val MAX_UNAVAILABLE_TRACK_SKIPS = 5
     }
 
     private val repository = MusicRepository()
@@ -143,13 +146,17 @@ class PlaybackService : MediaSessionService() {
     }
 
     @Volatile
-    private var preferLowQuality = false
+    private var streamingQuality = StreamingQuality.AUTO
+    @Volatile
+    private var autoLowFallbackFor: String? = null
     private var prefetchJob: Job? = null
+    private var bufferingFallbackJob: Job? = null
     private var selectionResolveJob: Job? = null
     private var focusRetryJob: Job? = null
     private var selectionGeneration = 0
     private var lastErrorMediaId: String? = null
     private var autoRetryCount = 0
+    private var unavailableTrackSkips = 0
     private var restoredPlayback = false
     private lateinit var sessionActivity: PendingIntent
 
@@ -161,11 +168,25 @@ class PlaybackService : MediaSessionService() {
         queue = QueueManager()
         streamResolver = StreamResolver(
             fetch = { id -> repository.resolveStreamBlocking(id) },
-            preferLowProvider = { preferLowQuality || !NetworkMonitor.isWifi(applicationContext) },
+            preferLowProvider = { streamingQuality == StreamingQuality.LOW },
         )
 
         serviceScope.launch {
-            prefs.preferLowQuality.collect { preferLowQuality = it }
+            prefs.streamingQuality.collect { selectedQuality ->
+                val changed = streamingQuality != selectedQuality
+                streamingQuality = selectedQuality
+                autoLowFallbackFor = null
+                if (changed && ::player.isInitialized && restoredPlayback) {
+                    val song = queue.current()
+                    if (song != null && player.currentMediaItem?.mediaId == song.videoId) {
+                        val wasPlaying = player.isPlaying
+                        val position = player.currentPosition.coerceAtLeast(0L)
+                        player.setMediaItem(buildMediaItem(song), position)
+                        player.prepare()
+                        if (wasPlaying) playWithFocus()
+                    }
+                }
+            }
         }
 
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -200,7 +221,7 @@ class PlaybackService : MediaSessionService() {
             cacheDataSourceFactory = cacheDataSourceFactory,
             placeholderUri = { id -> Uri.parse("$PLACEHOLDER_SCHEME://$PLACEHOLDER_HOST/$id") },
             cacheKey = { id, preferLow -> streamResolver.cacheKey(id, preferLow) },
-            preferLow = { preferLowQuality || !NetworkMonitor.isWifi(applicationContext) },
+            preferLow = ::shouldPreferLow,
         )
 
         // Tapping the media notification opens the app/Now Playing.
@@ -231,12 +252,29 @@ class PlaybackService : MediaSessionService() {
                 addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         if (playbackState == Player.STATE_ENDED) playNext()
+                        if (playbackState == Player.STATE_BUFFERING) {
+                            bufferingFallbackJob?.cancel()
+                            val bufferingMediaId = currentMediaItem?.mediaId
+                            bufferingFallbackJob = serviceScope.launch {
+                                delay(HIGH_QUALITY_BUFFER_FALLBACK_MS)
+                                if (this@PlaybackService.player.playbackState == Player.STATE_BUFFERING &&
+                                    this@PlaybackService.player.playWhenReady &&
+                                    bufferingMediaId == this@PlaybackService.player.currentMediaItem?.mediaId &&
+                                    streamingQuality == StreamingQuality.AUTO
+                                ) {
+                                    switchCurrentTrackToLow(bufferingMediaId.orEmpty())
+                                }
+                            }
+                        } else {
+                            bufferingFallbackJob?.cancel()
+                        }
                     }
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         if (isPlaying) {
                             lastErrorMediaId = null
                             autoRetryCount = 0
+                            unavailableTrackSkips = 0
                             startPrefetchLoop()
                         }
                     }
@@ -672,8 +710,9 @@ class PlaybackService : MediaSessionService() {
 
         if (videoId.isBlank()) throw IOException("Missing videoId in stream request")
 
+        val preferLow = shouldPreferLow(videoId)
         val url = try {
-            streamResolver.resolvedUrl(videoId)
+            streamResolver.resolvedUrl(videoId, preferLow)
         } catch (e: Exception) {
             throw IOException("Could not resolve stream for $videoId", e)
         }
@@ -681,7 +720,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun buildMediaItem(song: Song): MediaItem {
-        val preferLow = preferLowQuality || !NetworkMonitor.isWifi(applicationContext)
+        val preferLow = shouldPreferLow(song.videoId)
         val metadata = MediaMetadata.Builder()
             .setTitle(song.title)
             .setArtist(song.artist)
@@ -706,7 +745,7 @@ class PlaybackService : MediaSessionService() {
         if (!::cache.isInitialized || videoId.isBlank()) return false
         val key = streamResolver.cacheKey(
             videoId,
-            preferLowQuality || !NetworkMonitor.isWifi(applicationContext),
+            shouldPreferLow(videoId),
         )
         return runCatching { cache.isCached(key, 0L, 1L) }.getOrDefault(false)
     }
@@ -714,7 +753,7 @@ class PlaybackService : MediaSessionService() {
     private fun invalidateStream(videoId: String) {
         streamResolver.invalidate(videoId)
         if (::cache.isInitialized) {
-            val preferLow = preferLowQuality || !NetworkMonitor.isWifi(applicationContext)
+            val preferLow = shouldPreferLow(videoId)
             runCatching {
                 cache.getCachedSpans(streamResolver.cacheKey(videoId, preferLow))
                     .forEach { cache.removeSpan(it) }
@@ -729,6 +768,7 @@ class PlaybackService : MediaSessionService() {
         prefetchJob?.cancel()
         lastErrorMediaId = null
         PendingPlayerSelection.song = song
+        autoLowFallbackFor = null
 
         // A cached song needs no /get-stream call at all: CacheDataSource can
         // serve it straight from disk with the stable customCacheKey.
@@ -745,18 +785,26 @@ class PlaybackService : MediaSessionService() {
         // Keep the current ExoPlayer item audible while the newly selected
         // track's short-lived URL is fetched, matching the PWA's load-then-swap flow.
         selectionResolveJob = serviceScope.launch {
-            val resolved = withContext(Dispatchers.IO) {
-                runCatching { streamResolver.resolvedUrl(song.videoId) }
+            val (resolved, usedLowFallback) = withContext(Dispatchers.IO) {
+                val selected = runCatching {
+                    streamResolver.resolvedUrl(song.videoId, shouldPreferLow(song.videoId))
+                }
+                if (selected.isFailure && streamingQuality == StreamingQuality.AUTO) {
+                    runCatching { streamResolver.resolvedUrl(song.videoId, true) } to true
+                } else {
+                    selected to false
+                }
             }
             if (generation != selectionGeneration) return@launch
             if (resolved.isFailure) {
                 PendingPlayerSelection.song = null
                 lastErrorMediaId = song.videoId
-                showStreamError(song.videoId)
+                if (!skipUnavailableTrack(song.videoId)) showStreamError(song.videoId)
                 return@launch
             }
             PendingPlayerSelection.song = null
             lastErrorMediaId = null
+            autoLowFallbackFor = if (usedLowFallback) song.videoId else null
             restoredPlayback = true
             player.setMediaItem(buildMediaItem(song))
             player.prepare()
@@ -856,6 +904,32 @@ class PlaybackService : MediaSessionService() {
         audioPrefetcher.prefetch(next.videoId)
     }
 
+    private fun shouldPreferLow(videoId: String): Boolean =
+        streamingQuality == StreamingQuality.LOW ||
+            (streamingQuality == StreamingQuality.AUTO && autoLowFallbackFor == videoId)
+
+    private fun switchCurrentTrackToLow(videoId: String) {
+        if (videoId.isBlank() || streamingQuality != StreamingQuality.AUTO || autoLowFallbackFor == videoId) return
+        autoLowFallbackFor = videoId
+        autoRetryCount = 0
+        invalidateStream(videoId)
+        val song = queue.current()?.takeIf { it.videoId == videoId } ?: return
+        player.setMediaItem(buildMediaItem(song), player.currentPosition.coerceAtLeast(0L))
+        player.prepare()
+        playWithFocus()
+    }
+
+    private fun skipUnavailableTrack(videoId: String): Boolean {
+        if (unavailableTrackSkips >= MAX_UNAVAILABLE_TRACK_SKIPS) return false
+        val nextIndex = queue.nextIndex(userInitiated = true) ?: return false
+        val nextSong = queue.snapshot().getOrNull(nextIndex) ?: return false
+        if (nextSong.videoId == videoId) return false
+        unavailableTrackSkips += 1
+        queue.moveTo(nextIndex)
+        resolveAndPlay(nextSong)
+        return true
+    }
+
     private fun startPlaybackPersistenceLoop() {
         serviceScope.launch {
             while (isActive) {
@@ -914,13 +988,20 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun handlePlayerError(error: PlaybackException) {
+        val mediaId = player.currentMediaItem?.mediaId ?: return
+        // High streams can fail as parser/container errors as well as network
+        // errors. Auto must try the low variant for either kind of failure.
+        if (streamingQuality == StreamingQuality.AUTO && autoLowFallbackFor != mediaId) {
+            switchCurrentTrackToLow(mediaId)
+            return
+        }
+
         val recoverable = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
         if (!recoverable) return
-        val mediaId = player.currentMediaItem?.mediaId ?: return
 
         if (lastErrorMediaId != mediaId) {
             lastErrorMediaId = mediaId
@@ -934,7 +1015,7 @@ class PlaybackService : MediaSessionService() {
             player.prepare()
             playWithFocus()
         } else {
-            showStreamError(mediaId)
+            if (!skipUnavailableTrack(mediaId)) showStreamError(mediaId)
         }
     }
 

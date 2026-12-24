@@ -17,6 +17,8 @@ import java.util.UUID
 
 private val Context.dataStore by preferencesDataStore("softyfy_prefs")
 
+enum class StreamingQuality { AUTO, HIGH, LOW }
+
 @Serializable
 data class PersistedPlayback(
     val queue: List<Song> = emptyList(),
@@ -30,6 +32,7 @@ class PrefsDataStore(private val context: Context) {
     companion object {
         private val MEMBER_ID = stringPreferencesKey("member_id")
         private val PREFER_LOW = booleanPreferencesKey("prefer_low_quality")
+        private val STREAMING_QUALITY = stringPreferencesKey("streaming_quality")
         private val FAVORITES = stringPreferencesKey("favorite_songs")
         private val HISTORY = stringPreferencesKey("history_songs")
         private val LAST_PLAYBACK = stringPreferencesKey("last_playback")
@@ -41,8 +44,11 @@ class PrefsDataStore(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    val preferLowQuality: Flow<Boolean> = context.dataStore.data
-        .map { it[PREFER_LOW] ?: false }
+    val streamingQuality: Flow<StreamingQuality> = context.dataStore.data
+        .map { preferences ->
+            preferences[STREAMING_QUALITY]?.let { runCatching { StreamingQuality.valueOf(it) }.getOrNull() }
+                ?: if (preferences[PREFER_LOW] == true) StreamingQuality.LOW else StreamingQuality.AUTO
+        }
 
     val favoriteSongs: Flow<List<Song>> = context.dataStore.data
         .map { preferences ->
@@ -82,7 +88,14 @@ class PrefsDataStore(private val context: Context) {
     }
 
     suspend fun setPreferLowQuality(value: Boolean) {
-        context.dataStore.edit { it[PREFER_LOW] = value }
+        setStreamingQuality(if (value) StreamingQuality.LOW else StreamingQuality.AUTO)
+    }
+
+    suspend fun setStreamingQuality(value: StreamingQuality) {
+        context.dataStore.edit {
+            it[STREAMING_QUALITY] = value.name
+            it[PREFER_LOW] = value == StreamingQuality.LOW
+        }
     }
 
     suspend fun toggleFavorite(song: Song) {

@@ -47,6 +47,7 @@ data class PlayerUiState(
     val shuffle: Boolean = false,
     val repeat: Int = Player.REPEAT_MODE_OFF,
     val muted: Boolean = false,
+    val volume: Float = 1f,
     val isLoading: Boolean = false,
 )
 
@@ -77,6 +78,7 @@ fun rememberPlayerUi(controllerState: MutableState<MediaController?>): PlayerUiS
                     shuffle = PlayerQueueModeUi.shuffle || controller.shuffleModeEnabled,
                     repeat = PlayerQueueModeUi.repeat,
                     muted = controller.volume == 0f,
+                    volume = controller.volume.coerceIn(0f, 1f),
                     isLoading = controller.playbackState == Player.STATE_BUFFERING,
                 )
             }

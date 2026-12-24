@@ -13,8 +13,8 @@ class StreamResolver(
     private val cache: StreamUrlCache = StreamUrlCache(),
     private val preferLowProvider: () -> Boolean = { false },
 ) {
-    fun resolvedUrl(videoId: String): String {
-        val preferLow = preferLowProvider()
+    fun resolvedUrl(videoId: String, preferLowOverride: Boolean? = null): String {
+        val preferLow = preferLowOverride ?: preferLowProvider()
         val cacheKey = cache.key(videoId, preferLow)
         cache.get(cacheKey)?.let { return it }
 
@@ -25,8 +25,8 @@ class StreamResolver(
     }
 
     /** Safe to call from a background coroutine before the next track starts. */
-    fun prefetch(videoId: String) {
-        runCatching { resolvedUrl(videoId) }
+    fun prefetch(videoId: String, preferLowOverride: Boolean? = null) {
+        runCatching { resolvedUrl(videoId, preferLowOverride) }
     }
 
     fun cacheKey(videoId: String, preferLow: Boolean): String =
