@@ -8,6 +8,7 @@ import os
 import logging
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -338,7 +339,8 @@ _ytdlp_upgrade_lock = threading.Lock()
 _last_stream_error = None
 _last_stream_status = None
 _last_stream_ms = None
-STREAM_EXTRACTION_DEADLINE_SECONDS = 40
+STREAM_EXTRACTION_DEADLINE_SECONDS = 55
+_extract_lock = threading.Lock()
 
 
 def _version_tuple(text):
@@ -405,17 +407,19 @@ def _stream_cache_set(video_id, payload):
         STREAM_CACHE[video_id] = (time.time() + STREAM_CACHE_TTL_SECONDS, payload)
 
 
-def _subprocess_extract(video_id, extra_args=()):
-    """Run yt-dlp in a fresh process so upgrades take effect without a restart."""
+def _subprocess_extract(video_id, extra_args=(), timeout=18):
+    """Run yt-dlp in a fresh, hard-timeout process (safe on slow mobile CPUs)."""
+    js_args = ['--js-runtimes', 'deno'] if shutil.which('deno') else []
     cmd = [
         sys.executable, '-m', 'yt_dlp',
         '--dump-single-json', '--no-playlist', '--no-warnings',
-        '--socket-timeout', '30',
+        '--socket-timeout', '10',
+        *js_args,
         *extra_args,
         f'https://www.youtube.com/watch?v={video_id}',
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=75)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         raise RuntimeError('yt-dlp timed out') from e
     if proc.returncode != 0 or not proc.stdout.strip():
@@ -428,17 +432,8 @@ def _subprocess_extract(video_id, extra_args=()):
         raise RuntimeError('yt-dlp returned invalid JSON') from e
 
 
-def _in_process_extract(video_id, extra_opts=None):
-    opts = dict(YDL_OPTS)
-    opts['ignoreerrors'] = False
-    if extra_opts:
-        opts.update(extra_opts)
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        return ydl.extract_info(f'https://www.youtube.com/watch?v={video_id}', download=False)
-
-
 def _extract_stream_info(video_id):
-    """Extract audio formats with a hard deadline and real error reporting."""
+    """Extract audio formats with hard per-attempt timeouts and real diagnostics."""
     global _last_stream_error, _last_stream_status, _last_stream_ms
     started = time.monotonic()
 
@@ -452,14 +447,33 @@ def _extract_stream_info(video_id):
         _last_stream_error = None
         return cached
 
-    version = _ytdlp_version()
-    errors = []
-    if version == 'unknown' or _version_tuple(version) < MIN_YTDLP_VERSION:
-        logger.warning('yt-dlp %s is outdated; upgrading before stream extraction', version)
-        _upgrade_ytdlp(force=True)
-        if elapsed() < STREAM_EXTRACTION_DEADLINE_SECONDS:
+    if not _extract_lock.acquire(blocking=False):
+        _last_stream_status = 'busy'
+        _last_stream_error = 'Stream extraction already in progress'
+        raise RuntimeError('Stream extraction already in progress')
+
+    try:
+        version = _ytdlp_version()
+        if version == 'unknown' or _version_tuple(version) < MIN_YTDLP_VERSION:
+            logger.warning('yt-dlp %s is outdated; upgrading before stream extraction', version)
+            _upgrade_ytdlp(force=True)
+
+        # Different YouTube player clients behave differently under mobile-IP bot
+        # checks; try a short list rather than giving up on the first failure.
+        client_variants = [
+            (),
+            ('--extractor-args', 'youtube:player_client=tv_embedded'),
+            ('--extractor-args', 'youtube:player_client=android_vr'),
+            ('--extractor-args', 'youtube:player_client=web_safari'),
+        ]
+        errors = []
+        for extra_args in client_variants:
+            remaining = STREAM_EXTRACTION_DEADLINE_SECONDS - elapsed()
+            if remaining < 5:
+                errors.append('extraction deadline reached')
+                break
             try:
-                info = _subprocess_extract(video_id)
+                info = _subprocess_extract(video_id, extra_args, timeout=min(18, remaining))
                 if info and info.get('formats'):
                     _stream_cache_set(video_id, info)
                     _last_stream_status = 'ok'
@@ -468,33 +482,17 @@ def _extract_stream_info(video_id):
                     return info
                 errors.append('no formats in yt-dlp output')
             except Exception as e:
-                errors.append(str(e))
+                errors.append(str(e)[:400])
 
-    client_variants = [
-        None,
-        {'extractor_args': {'youtube': {'player_client': ['android_vr', 'tv', 'web_safari']}}},
-    ]
-    for opts in client_variants:
-        if elapsed() >= STREAM_EXTRACTION_DEADLINE_SECONDS:
-            errors.append('extraction deadline reached')
-            break
-        try:
-            info = _in_process_extract(video_id, opts)
-            if info and info.get('formats'):
-                _stream_cache_set(video_id, info)
-                _last_stream_status = 'ok'
-                _last_stream_ms = int(elapsed() * 1000)
-                _last_stream_error = None
-                return info
-            errors.append('yt-dlp returned no info')
-        except Exception as e:
-            errors.append(str(e)[:400])
-
-    message = '; '.join(dict.fromkeys(errors)) or 'yt-dlp extraction failed'
-    _last_stream_error = message[:500]
-    _last_stream_status = 'error'
-    _last_stream_ms = int(elapsed() * 1000)
-    raise RuntimeError(message)
+        message = '; '.join(dict.fromkeys(errors)) or 'yt-dlp extraction failed'
+        if 'not a bot' in message and not shutil.which('deno'):
+            message += ' (hint: install deno on Termux for JS challenge solving)'
+        _last_stream_error = message[:500]
+        _last_stream_status = 'error'
+        _last_stream_ms = int(elapsed() * 1000)
+        raise RuntimeError(message)
+    finally:
+        _extract_lock.release()
 
 
 @app.route('/health')

@@ -35,7 +35,7 @@ class StreamApiTests(unittest.TestCase):
         self.assertEqual(low['url'], 'https://example.invalid/low.webm')
 
     def test_get_stream_returns_both_variants_and_uses_cache(self):
-        with mock.patch.object(main, '_in_process_extract', return_value=FAKE_INFO) as extract:
+        with mock.patch.object(main, '_subprocess_extract', return_value=FAKE_INFO) as extract:
             client = main.app.test_client()
             first = client.get('/get-stream?id=ZZ2_NH52mVs')
             second = client.get('/get-stream?id=ZZ2_NH52mVs')
