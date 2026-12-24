@@ -3,10 +3,13 @@
 YouTube Music Backend for SoftyFy
 Provides search and streaming via ytmusicapi + yt-dlp
 """
+import json
 import os
 import logging
 import re
 import secrets
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -323,10 +326,172 @@ def _audio_stream_variants(formats):
         low = min(audio_formats, key=bitrate)
     return best, low
 
+
+# Stream URLs are signed and expire after a few hours. Cache extracted info for
+# 45 minutes so repeated play/prefetch requests do not hit YouTube every time.
+STREAM_CACHE = {}
+STREAM_CACHE_LOCK = threading.RLock()
+STREAM_CACHE_TTL_SECONDS = 45 * 60
+MIN_YTDLP_VERSION = (2026, 8, 19)
+_last_ytdlp_upgrade = 0.0
+_ytdlp_upgrade_lock = threading.Lock()
+
+
+def _version_tuple(text):
+    parts = []
+    for token in str(text or '').split('.'):
+        match = re.match(r'\d+', token)
+        if not match:
+            break
+        parts.append(int(match.group()))
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def _ytdlp_version():
+    try:
+        import yt_dlp.version
+        return str(yt_dlp.version.__version__)
+    except Exception:
+        return 'unknown'
+
+
+def _upgrade_ytdlp(force=False):
+    """Best-effort self-heal for an outdated yt-dlp on the Termux backend."""
+    global _last_ytdlp_upgrade
+    now = time.time()
+    if not force and now - _last_ytdlp_upgrade < 10 * 60:
+        return False
+    with _ytdlp_upgrade_lock:
+        if not force and time.time() - _last_ytdlp_upgrade < 10 * 60:
+            return False
+        _last_ytdlp_upgrade = time.time()
+        try:
+            result = subprocess.run(
+                [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '-U', 'yt-dlp'],
+                capture_output=True, text=True, timeout=120,
+            )
+            logger.info('yt-dlp upgrade rc=%s: %s', result.returncode,
+                        (result.stdout or result.stderr).strip()[-400:])
+            return result.returncode == 0
+        except Exception as e:
+            logger.warning('yt-dlp upgrade failed: %s', e)
+            return False
+
+
+def _stream_cache_get(video_id):
+    now = time.time()
+    with STREAM_CACHE_LOCK:
+        entry = STREAM_CACHE.get(video_id)
+        if entry is None:
+            return None
+        expires_at, payload = entry
+        if expires_at <= now:
+            STREAM_CACHE.pop(video_id, None)
+            return None
+        return payload
+
+
+def _stream_cache_set(video_id, payload):
+    with STREAM_CACHE_LOCK:
+        if len(STREAM_CACHE) >= 64:
+            oldest = min(STREAM_CACHE, key=lambda key: STREAM_CACHE[key][0])
+            STREAM_CACHE.pop(oldest, None)
+        STREAM_CACHE[video_id] = (time.time() + STREAM_CACHE_TTL_SECONDS, payload)
+
+
+def _subprocess_extract(video_id, extra_args=()):
+    """Run yt-dlp in a fresh process so upgrades take effect without a restart."""
+    cmd = [
+        sys.executable, '-m', 'yt_dlp',
+        '--dump-single-json', '--no-playlist', '--no-warnings',
+        '--socket-timeout', '30',
+        *extra_args,
+        f'https://www.youtube.com/watch?v={video_id}',
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=75)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError('yt-dlp timed out') from e
+    if proc.returncode != 0 or not proc.stdout.strip():
+        lines = [line.strip() for line in (proc.stderr or '').splitlines() if line.strip()]
+        detail = next((line for line in lines if 'ERROR:' in line), lines[-1] if lines else '')
+        raise RuntimeError(detail[:400] or f'yt-dlp exited with {proc.returncode}')
+    try:
+        return json.loads(proc.stdout)
+    except ValueError as e:
+        raise RuntimeError('yt-dlp returned invalid JSON') from e
+
+
+def _in_process_extract(video_id, extra_opts=None):
+    opts = dict(YDL_OPTS)
+    opts['ignoreerrors'] = False
+    if extra_opts:
+        opts.update(extra_opts)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        return ydl.extract_info(f'https://www.youtube.com/watch?v={video_id}', download=False)
+
+
+def _extract_stream_info(video_id):
+    """Extract audio formats with real error reporting and an automatic upgrade retry."""
+    cached = _stream_cache_get(video_id)
+    if cached is not None:
+        return cached
+
+    version = _ytdlp_version()
+    errors = []
+    upgraded = False
+    if version == 'unknown' or _version_tuple(version) < MIN_YTDLP_VERSION:
+        logger.warning('yt-dlp %s is outdated; upgrading before stream extraction', version)
+        upgraded = _upgrade_ytdlp(force=True)
+        try:
+            info = _subprocess_extract(video_id)
+            if info and info.get('formats'):
+                _stream_cache_set(video_id, info)
+                return info
+            errors.append('no formats in yt-dlp output')
+        except Exception as e:
+            errors.append(str(e))
+
+    client_variants = [
+        None,
+        {'extractor_args': {'youtube': {'player_client': ['android_vr', 'tv', 'web_safari']}}},
+    ]
+    for opts in client_variants:
+        try:
+            info = _in_process_extract(video_id, opts)
+            if info and info.get('formats'):
+                _stream_cache_set(video_id, info)
+                return info
+            errors.append('yt-dlp returned no info')
+        except Exception as e:
+            errors.append(str(e)[:400])
+
+    if not upgraded and _upgrade_ytdlp():
+        logger.info('Retrying stream extraction via fresh yt-dlp subprocess after upgrade')
+        for extra_args in ((), ('--extractor-args', 'youtube:player_client=android_vr,tv,web_safari')):
+            try:
+                info = _subprocess_extract(video_id, extra_args)
+                if info and info.get('formats'):
+                    _stream_cache_set(video_id, info)
+                    return info
+                errors.append('no formats in yt-dlp output')
+            except Exception as e:
+                errors.append(str(e))
+
+    raise RuntimeError('; '.join(dict.fromkeys(errors)) or 'yt-dlp extraction failed')
+
+
 @app.route('/health')
 def health_check():
     """Health check endpoint"""
-    return jsonify({"status": "ok", "service": "SoftyFy YouTube Music Backend", "version": "autoupdate-test-1"})
+    return jsonify({
+        "status": "ok",
+        "service": "SoftyFy YouTube Music Backend",
+        "version": "autoupdate-test-1",
+        "yt_dlp_version": _ytdlp_version(),
+    })
 
 @app.route('/search')
 def search():
@@ -383,40 +548,38 @@ def get_stream():
 
     if not video_id:
         return jsonify({"error": "Video ID parameter 'id' is required"}), 400
+    if not re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
+        return jsonify({"error": "Invalid video ID"}), 400
 
     try:
         logger.info(f"Getting stream for video: {video_id}")
 
-        with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
-            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+        info = _extract_stream_info(video_id)
 
-            if not info:
-                return jsonify({"error": "Could not extract video info"}), 404
+        # Return two signed variants so each listener can choose based on
+        # their own measured connection instead of inheriting the host's.
+        best_audio, low_audio = _audio_stream_variants(info.get('formats', []))
+        if best_audio is None:
+            return jsonify({"error": "No audio format found"}), 404
 
-            # Return two signed variants so each listener can choose based on
-            # their own measured connection instead of inheriting the host's.
-            best_audio, low_audio = _audio_stream_variants(info.get('formats', []))
-            if best_audio is None:
-                return jsonify({"error": "No audio format found"}), 404
+        stream_url = best_audio.get('url')
+        if not stream_url:
+            return jsonify({"error": "No stream URL in selected format"}), 404
 
-            stream_url = best_audio.get('url')
-            if not stream_url:
-                return jsonify({"error": "No stream URL in selected format"}), 404
-
-            logger.info(f"Stream URL retrieved for {video_id}")
-            return jsonify({
-                "streamUrl": stream_url,
-                "streamUrlLQ": (low_audio or best_audio).get('url'),
-                "format": best_audio.get('ext', 'm4a'),
-                "bitrate": best_audio.get('abr') or best_audio.get('tbr'),
-                "bitrateLQ": (low_audio or best_audio).get('abr') or (low_audio or best_audio).get('tbr'),
-                "title": info.get('title', ''),
-                "duration": info.get('duration', 0),
-            })
+        logger.info(f"Stream URL retrieved for {video_id}")
+        return jsonify({
+            "streamUrl": stream_url,
+            "streamUrlLQ": (low_audio or best_audio).get('url'),
+            "format": best_audio.get('ext', 'm4a'),
+            "bitrate": best_audio.get('abr') or best_audio.get('tbr'),
+            "bitrateLQ": (low_audio or best_audio).get('abr') or (low_audio or best_audio).get('tbr'),
+            "title": info.get('title', ''),
+            "duration": info.get('duration', 0),
+        })
 
     except Exception as e:
         logger.error(f"Stream error for {video_id}: {e}")
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": str(e)}), 502
 
 @app.route('/song-details')
 def song_details():
@@ -440,12 +603,11 @@ def song_details():
         video_details = song.get('videoDetails', {})
 
         # Get stream URL
-        with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
-            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
-            formats = info.get('formats', [])
-            best_audio, low_audio = _audio_stream_variants(formats)
-            stream_url = best_audio.get('url') if best_audio else None
-            stream_url_lq = (low_audio or best_audio).get('url') if best_audio else None
+        info = _extract_stream_info(video_id)
+        formats = info.get('formats', [])
+        best_audio, low_audio = _audio_stream_variants(formats)
+        stream_url = best_audio.get('url') if best_audio else None
+        stream_url_lq = (low_audio or best_audio).get('url') if best_audio else None
 
         thumbnails = video_details.get('thumbnail', {}).get('thumbnails', [])
         thumb_url = thumbnails[-1]['url'] if thumbnails else f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"

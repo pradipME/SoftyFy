@@ -1,5 +1,5 @@
 ytmusicapi>=1.10.0
-yt-dlp>=2024.1.0
+yt-dlp>=2026.8.19
 flask>=3.0.0
 flask-cors>=4.0.0
 gunicorn>=21.0.0
