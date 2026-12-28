@@ -45,6 +45,8 @@ class PrefsDataStore(private val context: Context) {
         private val LAST_PLAYBACK = stringPreferencesKey("last_playback")
         private val ACTIVE_ROOM_CODE = stringPreferencesKey("active_room_code")
         private val HOME_REFRESH_MEMORY = stringPreferencesKey("home_refresh_memory")
+        private val SHUFFLE_ENABLED = booleanPreferencesKey("shuffle_enabled")
+        private val REPEAT_MODE = stringPreferencesKey("repeat_mode")
 
         private const val HISTORY_LIMIT = 50
         private const val FAVORITE_LIMIT = 200
@@ -149,5 +151,18 @@ class PrefsDataStore(private val context: Context) {
 
     suspend fun saveHomeRefreshMemory(memory: HomeRefreshMemory) {
         context.dataStore.edit { it[HOME_REFRESH_MEMORY] = json.encodeToString(memory) }
+    }
+
+    val shuffleEnabled: Flow<Boolean> = context.dataStore.data
+        .map { it[SHUFFLE_ENABLED] == true }
+
+    val repeatModeName: Flow<String?> = context.dataStore.data
+        .map { it[REPEAT_MODE] }
+
+    suspend fun savePlaybackModes(shuffle: Boolean, repeatModeName: String) {
+        context.dataStore.edit {
+            it[SHUFFLE_ENABLED] = shuffle
+            it[REPEAT_MODE] = repeatModeName
+        }
     }
 }

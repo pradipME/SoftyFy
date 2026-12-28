@@ -88,5 +88,33 @@ class QueueManagerTest {
 
         assertTrue(queue.shuffle)
         assertEquals(current?.id, queue.current()?.id)
+        assertEquals(current?.id, queue.snapshot().first().id)
+    }
+
+    @Test
+    fun set_queue_with_shuffle_starts_with_tapped_song() {
+        val queue = QueueManager()
+        queue.setModes(true, QueueManager.RepeatMode.ALL)
+        queue.setQueue(songs, 2)
+
+        assertEquals("yt:c", queue.current()?.id)
+        assertEquals(0, queue.currentIndex)
+        assertEquals(setOf("yt:a", "yt:b", "yt:c"), queue.snapshot().map { it.id }.toSet())
+        assertEquals(1, queue.nextIndex())
+    }
+
+    @Test
+    fun next_preload_index_ignores_repeat_one() {
+        val queue = QueueManager()
+        queue.setModes(false, QueueManager.RepeatMode.ONE)
+        queue.setQueue(songs, 1)
+
+        assertEquals(null, queue.nextPreloadIndex())
+
+        queue.setModes(false, QueueManager.RepeatMode.ALL)
+        assertEquals(2, queue.nextPreloadIndex())
+
+        queue.moveTo(2)
+        assertEquals(0, queue.nextPreloadIndex())
     }
 }

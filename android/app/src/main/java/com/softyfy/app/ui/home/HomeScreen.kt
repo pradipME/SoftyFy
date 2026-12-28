@@ -78,8 +78,8 @@ import com.softyfy.app.ui.theme.SoftyFyColors
 import com.softyfy.app.util.ApkUpdater
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
@@ -112,14 +112,6 @@ private data class HomeAlbumShelf(
     val title: String,
     val tag: String,
     val albums: List<com.softyfy.app.data.api.AlbumRefDto>,
-)
-
-private data class FiveHomeResults(
-    val charts: ChartsDto?,
-    val releases: NewReleasesDto?,
-    val categories: CategoriesDto?,
-    val albums: List<HomeAlbumShelf>,
-    val recommendations: List<HomeRecommendation>,
 )
 
 /** Drop blank/duplicate entries before a song list reaches Home or the queue. */
@@ -179,12 +171,11 @@ fun HomeScreen(
     fun refreshHome() {
         if (refreshing.value) return
         refreshing.value = true
-        repository.clearMemoryCache()
-        homeFeedCache.clear()
         songs.value = emptyList()
         error.value = null
         // Like a browser/PWA reload: keep the current mix visible until fresh
-        // songs arrive, then replace it in one shot.
+        // songs arrive, then replace it in one shot. Rotating queries already
+        // bypass the 5-minute cache, so no need to wipe cached endpoints.
         feedLoading.value = true
         albumLoading.value = true
         filter.value = "For you"
@@ -198,6 +189,8 @@ fun HomeScreen(
 
     LaunchedEffect(refreshToken.intValue) {
         val isRefresh = refreshToken.intValue > 0
+        val generation = refreshToken.intValue
+        fun active(): Boolean = generation == refreshToken.intValue
         val memory = prefs.getHomeRefreshMemory()
         // Cold start: show the last saved Home songs immediately, then refresh.
         if (!isRefresh) {
@@ -218,6 +211,9 @@ fun HomeScreen(
             }
         }
         launch {
+            // /health uses the same tunnel; check it after the first songs land.
+            delay(3_000L)
+            if (!active()) return@launch
             serverStatus.value = runCatching { repository.health() }
                 .map { health ->
                     "Server: ${health.status ?: "unknown"} · version: ${health.version ?: "-"}"
@@ -225,58 +221,63 @@ fun HomeScreen(
                 .getOrElse { "Server off: ${it.message ?: "unknown error"}" }
         }
         // Cap parallel tunnel requests to 3 so the Home feed stays responsive.
+        // Semaphore(3) is FIFO, so launching hero shelves first makes them win
+        // the first permits; their results are published progressively instead
+        // of waiting for all ~10 requests to finish.
         val gate = Semaphore(3)
         launch {
             try {
-                val (loadedCharts, loadedReleases, loadedCategories, loadedAlbums, loadedRecommendations) = coroutineScope {
-                    val chartsDeferred = async { runCatching { repository.charts() }.getOrNull() }
-                    val releasesDeferred = async { runCatching { repository.newReleases() }.getOrNull() }
-                    val categoriesDeferred = async { runCatching { repository.categories() }.getOrNull() }
-                    val albumsDeferred = async {
-                        HOME_ALBUM_QUERIES.map { (id, meta) -> async {
-                            gate.withPermit {
-                                val (eyebrow, title, tag) = meta
-                                val term = HomeFeedLogic.nextQuery(
-                                    id, HomeFeedLogic.ALBUM_TOPIC_QUERIES[id].orEmpty(), memory,
-                                )
-                                runCatching { repository.searchAll(term, 16).albums }.getOrNull()
-                                    ?.distinctBy { it.browseId }?.take(12)?.takeIf { it.isNotEmpty() }
-                                    ?.let { HomeAlbumShelf(id, eyebrow, title, tag, it) }
-                            }
-                        } }.awaitAll().filterNotNull()
+                val chartsDeferred = async { runCatching { repository.charts() }.getOrNull() }
+                val releasesDeferred = async { runCatching { repository.newReleases() }.getOrNull() }
+                val recDeferreds = HOME_RECOMMENDATION_QUERIES.map { (id, meta) -> async {
+                    gate.withPermit {
+                        val (eyebrow, title, tag) = meta
+                        val term = HomeFeedLogic.nextQuery(
+                            tag, HomeFeedLogic.TOPIC_QUERIES[tag].orEmpty(), memory,
+                        )
+                        runCatching { repository.search(term, 30) }.getOrNull()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { HomeRecommendation(id, eyebrow, title, tag, it) }
                     }
-                    val recommendationsDeferred = async {
-                        HOME_RECOMMENDATION_QUERIES.map { (id, meta) -> async {
-                            gate.withPermit {
-                                val (eyebrow, title, tag) = meta
-                                val term = HomeFeedLogic.nextQuery(
-                                    tag, HomeFeedLogic.TOPIC_QUERIES[tag].orEmpty(), memory,
-                                )
-                                runCatching { repository.search(term, 30) }.getOrNull()
-                                    ?.takeIf { it.isNotEmpty() }
-                                    ?.let { HomeRecommendation(id, eyebrow, title, tag, it) }
-                            }
-                        } }.awaitAll().filterNotNull()
+                } }
+                val albumDeferreds = HOME_ALBUM_QUERIES.map { (id, meta) -> async {
+                    gate.withPermit {
+                        val (eyebrow, title, tag) = meta
+                        val term = HomeFeedLogic.nextQuery(
+                            id, HomeFeedLogic.ALBUM_TOPIC_QUERIES[id].orEmpty(), memory,
+                        )
+                        runCatching { repository.searchAll(term, 16).albums }.getOrNull()
+                            ?.distinctBy { it.browseId }?.take(12)?.takeIf { it.isNotEmpty() }
+                            ?.let { HomeAlbumShelf(id, eyebrow, title, tag, it) }
                     }
-                    FiveHomeResults(
-                        chartsDeferred.await(),
-                        releasesDeferred.await(),
-                        categoriesDeferred.await(),
-                        albumsDeferred.await(),
-                        recommendationsDeferred.await(),
-                    )
-                }
+                } }
+                val categoriesDeferred = async { runCatching { repository.categories() }.getOrNull() }
 
                 // PWA-equivalent selection: chart songs first (global dedupe), then
                 // topic shelves in relevance order with fresh-first memory.
                 val seen = mutableSetOf<String>()
                 val selectedSections = mutableListOf<HomeRecommendation>()
-                loadedCharts?.let { loaded ->
+                var firstBatchShown = false
+
+                fun publishSections() {
+                    if (!active()) return
+                    recommendations.value = selectedSections.toList()
+                    feedLoading.value = false
+                    if (!firstBatchShown) {
+                        firstBatchShown = true
+                        refreshing.value = false
+                    }
+                }
+
+                // Stage 1 (charts + first 3 shelves): ~2-5 s to first songs.
+                val loadedCharts = chartsDeferred.await()
+                if (active() && loadedCharts != null) {
+                    charts.value = loadedCharts
                     val chartSongs = HomeFeedLogic.selectHomeSongs(
                         "yt-charts",
-                        loaded.trending.orEmpty().map(Song::from) +
-                            loaded.topSongs.orEmpty().map(Song::from) +
-                            loaded.viral.orEmpty().map(Song::from),
+                        loadedCharts.trending.orEmpty().map(Song::from) +
+                            loadedCharts.topSongs.orEmpty().map(Song::from) +
+                            loadedCharts.viral.orEmpty().map(Song::from),
                         memory,
                         seen,
                     )
@@ -285,28 +286,36 @@ fun HomeScreen(
                             HomeRecommendation("yt-charts", "Trending charts", "Top music right now", "trending", chartSongs),
                         )
                     }
-                }
-                loadedRecommendations.forEach { section ->
-                    val selected = HomeFeedLogic.selectHomeSongs(section.id, section.songs, memory, seen)
-                    if (selected.isNotEmpty()) selectedSections.add(section.copy(songs = selected))
+                    publishSections()
                 }
 
-                if (loadedCharts != null) charts.value = loadedCharts
-                if (loadedReleases != null) releases.value = loadedReleases
-                if (loadedCategories != null) categories.value = loadedCategories
-                if (loadedAlbums.isNotEmpty()) albumShelves.value = loadedAlbums
-                if (selectedSections.isNotEmpty()) recommendations.value = selectedSections
-                feedLoading.value = false
+                recDeferreds.forEach { deferred ->
+                    val section = deferred.await() ?: return@forEach
+                    if (!active()) return@launch
+                    val selected = HomeFeedLogic.selectHomeSongs(section.id, section.songs, memory, seen)
+                    if (selected.isNotEmpty()) selectedSections.add(section.copy(songs = selected))
+                    publishSections()
+                }
+
+                // Stage 2: album shelves and browsing categories fill in quietly.
+                val loadedAlbums = albumDeferreds.awaitAll().filterNotNull()
+                if (active() && loadedAlbums.isNotEmpty()) {
+                    albumShelves.value = loadedAlbums
+                    albumLoading.value = false
+                }
+                releasesDeferred.await()?.let { if (active()) releases.value = it }
+                categoriesDeferred.await()?.let { if (active()) categories.value = it }
+                if (!active()) return@launch
                 albumLoading.value = false
-                if (isRefresh || loadedCharts != null || loadedRecommendations.isNotEmpty()) {
+                if (isRefresh || loadedCharts != null || selectedSections.isNotEmpty()) {
                     prefs.saveHomeRefreshMemory(memory)
                 }
                 if (loadedCharts != null || selectedSections.isNotEmpty()) {
                     homeFeedCache.save(
                         HomeFeedSnapshot(
                             charts = loadedCharts ?: charts.value,
-                            releases = loadedReleases ?: releases.value,
-                            categories = loadedCategories ?: categories.value,
+                            releases = releases.value,
+                            categories = categories.value,
                             recommendations = (selectedSections.ifEmpty {
                                 recommendations.value
                             }).map { HomeRecommendationCache(it.eyebrow, it.title, it.tag, it.songs) },
@@ -317,7 +326,11 @@ fun HomeScreen(
                     )
                 }
             } finally {
-                refreshing.value = false
+                if (active()) {
+                    refreshing.value = false
+                    feedLoading.value = false
+                    albumLoading.value = false
+                }
             }
         }
         launch {

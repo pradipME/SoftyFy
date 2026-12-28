@@ -20,11 +20,28 @@ class QueueManager {
     var recommendationQueue: Boolean = false
         private set
 
+    fun setModes(shuffleEnabled: Boolean, repeatMode: RepeatMode) {
+        shuffle = shuffleEnabled
+        repeat = repeatMode
+    }
+
     fun setQueue(songs: List<Song>, startIndex: Int = 0, recommendationQueue: Boolean = false) {
         this.recommendationQueue = recommendationQueue
         original = songs.toList()
-        items = if (shuffle) original.shuffled() else original.toList()
-        currentIndex = if (items.isEmpty()) -1 else startIndex.coerceIn(0, items.lastIndex)
+        val selected = original.getOrNull(startIndex)
+        // Shuffled album starts with the exact song the user tapped, then plays
+        // the rest in random order (Spotify / Apple Music behaviour).
+        items = if (shuffle && selected != null) {
+            val start = startIndex.coerceIn(0, original.lastIndex)
+            listOf(selected) + original.indices.filter { it != start }.shuffled().map { original[it] }
+        } else if (shuffle) {
+            original.shuffled()
+        } else {
+            original.toList()
+        }
+        currentIndex = if (items.isEmpty()) -1 else {
+            (if (shuffle && selected != null) 0 else startIndex).coerceIn(0, items.lastIndex)
+        }
     }
 
     fun current(): Song? = items.getOrNull(currentIndex)
@@ -102,10 +119,22 @@ class QueueManager {
         return currentIndex - 1
     }
 
+    /** Next song to pre-buffer; repeat ONE replays the current song instead. */
+    fun nextPreloadIndex(): Int? {
+        if (repeat == RepeatMode.ONE) return null
+        return nextIndex(userInitiated = true)
+    }
+
     fun toggleShuffle() {
         val currentSong = current()
         shuffle = !shuffle
-        items = if (shuffle) original.shuffled() else original.toList()
+        items = if (shuffle && currentSong != null) {
+            listOf(currentSong) + original.filterNot { it.id == currentSong.id }.shuffled()
+        } else if (shuffle) {
+            original.shuffled()
+        } else {
+            original.toList()
+        }
         currentIndex = currentSong
             ?.let { song -> items.indexOfFirst { it.id == song.id } }
             ?: -1

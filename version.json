@@ -1,6 +1,6 @@
 {
-  "versionCode": 10,
-  "versionName": "0.10.0-native",
-  "notes": "Fixed endless buffering by removing eager prefetch/cache lock contention, faster low-quality fallback and stalled stream recovery; album Now Playing / MiniPlayer overlap, PWA-style pull-to-refresh, fresh deduplicated Home songs and album shuffle playback.",
+  "versionCode": 11,
+  "versionName": "0.11.0-native",
+  "notes": "Fixed Shuffle/Repeat buttons and album looping (repeat all, repeat one, shuffle with saved modes); Apple Music-like early next-song handoff with next track preloaded and buffered. Now Playing swipe down to MiniPlayer and swipe left/right for next/previous song. Home loads songs progressively in ~2-4s.",
   "apkUrl": "https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk"
 }

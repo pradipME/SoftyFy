@@ -55,6 +55,18 @@ data class PlayerUiState(
 fun rememberPlayerUi(controllerState: MutableState<MediaController?>): PlayerUiState {
     val controller = controllerState.value
     val ui = remember { mutableStateOf(PlayerUiState()) }
+    // The service keeps repeat/shuffle in QueueManager (ExoPlayer holds one
+    // item), so its repeatMode never changes and Player.Listener would never
+    // fire for repeat taps. Observe the service's mode state directly.
+    val modeShuffle = PlayerQueueModeUi.shuffle
+    val modeRepeat = PlayerQueueModeUi.repeat
+
+    LaunchedEffect(controller, modeShuffle, modeRepeat) {
+        ui.value = ui.value.copy(
+            shuffle = modeShuffle || controller?.shuffleModeEnabled ?: false,
+            repeat = modeRepeat,
+        )
+    }
 
     DisposableEffect(controller) {
         if (controller == null) {

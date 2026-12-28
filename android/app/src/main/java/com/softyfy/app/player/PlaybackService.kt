@@ -98,8 +98,9 @@ class PlaybackService : MediaSessionService() {
         private const val PLACEHOLDER_SCHEME = "softyfy"
         private const val PLACEHOLDER_HOST = "track"
         private const val CACHE_SIZE_BYTES = 300L * 1024L * 1024L
-        private const val PREFETCH_WINDOW_MS = 20_000L
-        private const val PREFETCH_MAX_BYTES = 1_500L * 1024L
+        private const val PREFETCH_WINDOW_MS = 30_000L
+        private const val PREFETCH_URL_DELAY_MS = 8_000L
+        private const val EARLY_HANDOFF_MS = 2_000L
         private const val HIGH_QUALITY_BUFFER_FALLBACK_MS = 3_500L
         private const val STALL_RECOVERY_MS = 7_000L
         private const val MAX_STALL_RECOVERIES = 2
@@ -124,7 +125,6 @@ class PlaybackService : MediaSessionService() {
     private lateinit var player: Player
     private lateinit var cache: SimpleCache
     private lateinit var cacheDataSourceFactory: CacheDataSource.Factory
-    private lateinit var audioPrefetcher: AudioPrefetcher
     private lateinit var streamResolver: StreamResolver
     private var session: MediaSession? = null
 
@@ -152,7 +152,9 @@ class PlaybackService : MediaSessionService() {
     private var streamingQuality = StreamingQuality.AUTO
     @Volatile
     private var autoLowFallbackFor: String? = null
-    private var prefetchJob: Job? = null
+    private var transitionJob: Job? = null
+    private var preloadedNextFor: String? = null
+    private var earlyHandoffDone = false
     private var bufferingFallbackJob: Job? = null
     private var stallRecoveryJob: Job? = null
     private var lastStallMediaId: String? = null
@@ -189,6 +191,7 @@ class PlaybackService : MediaSessionService() {
                         val position = player.currentPosition.coerceAtLeast(0L)
                         player.setMediaItem(buildMediaItem(song), position)
                         player.prepare()
+                        appendNextMediaItem()
                         if (wasPlaying) playWithFocus()
                     }
                 }
@@ -227,13 +230,6 @@ class PlaybackService : MediaSessionService() {
             .setUpstreamDataSourceFactory(resolvingFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-        audioPrefetcher = AudioPrefetcher(
-            cacheDataSourceFactory = cacheDataSourceFactory,
-            placeholderUri = { id -> Uri.parse("$PLACEHOLDER_SCHEME://$PLACEHOLDER_HOST/$id") },
-            cacheKey = { id, preferLow -> streamResolver.cacheKey(id, preferLow) },
-            preferLow = ::shouldPreferLow,
-        )
-
         // Tapping the media notification opens the app/Now Playing.
         sessionActivity = PendingIntent.getActivity(
             this,
@@ -269,6 +265,19 @@ class PlaybackService : MediaSessionService() {
                 setHandleAudioBecomingNoisy(true)
 
                 addListener(object : Player.Listener {
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        if (mediaItem == null || !::queue.isInitialized) return
+                        val current = queue.current() ?: return
+                        // resolveAndPlay()/recoverStalledTrack() move the queue
+                        // before setting the item; only preloaded transitions
+                        // (natural end or early handoff) advance the queue here.
+                        if (mediaItem.mediaId == current.videoId) return
+                        val newIndex = queue.snapshot().indexOfFirst { it.videoId == mediaItem.mediaId }
+                        if (newIndex < 0 || newIndex == queue.currentIndex) return
+                        queue.moveTo(newIndex)
+                        onTrackAdvanced()
+                    }
+
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         if (playbackState == Player.STATE_ENDED) playNext()
                         if (playbackState == Player.STATE_BUFFERING) {
@@ -300,7 +309,7 @@ class PlaybackService : MediaSessionService() {
                             lastErrorMediaId = null
                             autoRetryCount = 0
                             unavailableTrackSkips = 0
-                            startPrefetchLoop()
+                            startTransitionLoop()
                         }
                     }
 
@@ -338,7 +347,15 @@ class PlaybackService : MediaSessionService() {
         reassertForeground()
         startForegroundKeepAlive()
         startPlaybackPersistenceLoop()
-        restorePlaybackIfNeeded()
+        serviceScope.launch {
+            val savedShuffle = prefs.shuffleEnabled.first()
+            val savedRepeat = runCatching {
+                QueueManager.RepeatMode.valueOf(prefs.repeatModeName.first().orEmpty())
+            }.getOrDefault(QueueManager.RepeatMode.OFF)
+            queue.setModes(savedShuffle, savedRepeat)
+            syncQueueModes()
+            restorePlaybackIfNeeded()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -545,7 +562,7 @@ class PlaybackService : MediaSessionService() {
         persistPlayback()
         focusRetryJob?.cancel()
         runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
-        prefetchJob?.cancel()
+        transitionJob?.cancel()
         serviceScope.cancel()
         if (::cache.isInitialized) cache.release()
         if (::streamResolver.isInitialized) streamResolver.clear()
@@ -662,6 +679,9 @@ class PlaybackService : MediaSessionService() {
 
                 COMMAND_TOGGLE_SHUFFLE -> {
                     queue.toggleShuffle()
+                    // Discard the old preloaded next track so the new order wins.
+                    if (player.mediaItemCount > 1) player.removeMediaItems(1, player.mediaItemCount)
+                    preloadedNextFor = null
                     syncQueueModes()
                 }
 
@@ -707,6 +727,9 @@ class PlaybackService : MediaSessionService() {
                         from = args.getInt(EXTRA_FROM_INDEX, -1),
                         to = args.getInt(EXTRA_TO_INDEX, -1),
                     )
+                    if (player.mediaItemCount > 1) player.removeMediaItems(1, player.mediaItemCount)
+                    preloadedNextFor = null
+                    appendNextMediaItem()
                 }
 
                 COMMAND_GET_QUEUE -> {
@@ -790,7 +813,9 @@ class PlaybackService : MediaSessionService() {
         selectionGeneration += 1
         val generation = selectionGeneration
         selectionResolveJob?.cancel()
-        prefetchJob?.cancel()
+        transitionJob?.cancel()
+        preloadedNextFor = null
+        earlyHandoffDone = false
         lastErrorMediaId = null
         PendingPlayerSelection.song = song
         autoLowFallbackFor = null
@@ -803,7 +828,7 @@ class PlaybackService : MediaSessionService() {
             player.setMediaItem(buildMediaItem(song))
             player.prepare()
             playWithFocus()
-            startPrefetchLoop()
+            startTransitionLoop()
             return
         }
 
@@ -834,7 +859,7 @@ class PlaybackService : MediaSessionService() {
             player.setMediaItem(buildMediaItem(song))
             player.prepare()
             playWithFocus()
-            startPrefetchLoop()
+            startTransitionLoop()
         }
         if (queue.recommendationQueue) loadRelatedSongs(song)
     }
@@ -852,11 +877,22 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun syncQueueModes() {
-        PlayerQueueModeUi.update(queue.shuffle, queue.repeat)
-        player.shuffleModeEnabled = queue.shuffle
-        // The service owns repeat/queue advancement because ExoPlayer holds one
-        // item at a time; expose the mode through PlayerQueueModeUi for controls.
+        val shuffleNow = queue.shuffle
+        val repeatNow = queue.repeat
+        PlayerQueueModeUi.update(shuffleNow, repeatNow)
+        player.shuffleModeEnabled = shuffleNow
+        // The service owns repeat/queue advancement because ExoPlayer's repeat
+        // mode is OFF; expose the real mode through PlayerQueueModeUi for controls.
         player.repeatMode = Player.REPEAT_MODE_OFF
+        serviceScope.launch(Dispatchers.IO) {
+            runCatching { prefs.savePlaybackModes(shuffleNow, repeatNow.name) }
+        }
+        // Changing repeat ONE -> OFF/ALL may make a preloaded next track valid.
+        if (repeatNow == QueueManager.RepeatMode.ONE) {
+            if (player.mediaItemCount > 1) player.removeMediaItems(1, player.mediaItemCount)
+        } else {
+            appendNextMediaItem()
+        }
     }
 
     private var radioPendingFor: String? = null
@@ -935,32 +971,112 @@ class PlaybackService : MediaSessionService() {
         val song = queue.current()?.takeIf { it.videoId == mediaId } ?: return
         player.setMediaItem(buildMediaItem(song), player.currentPosition.coerceAtLeast(0L))
         player.prepare()
+        appendNextMediaItem()
         playWithFocus()
     }
 
-    private fun startPrefetchLoop() {
-        prefetchJob?.cancel()
-        prefetchJob = serviceScope.launch {
-            // Only warm the next song near the end of the current one. Eager
-            // 24 MB prefetch at track start starves the active audio stream on
-            // mobile data and causes constant buffering.
-            while (isActive) {
-                delay(2_000L)
-                val duration = player.duration
-                if (!player.isPlaying || duration == C.TIME_UNSET || duration <= 0L) continue
+    private fun onTrackAdvanced() {
+        transitionJob?.cancel()
+        preloadedNextFor = null
+        earlyHandoffDone = false
+        PendingPlayerSelection.song = null
+        lastErrorMediaId = null
+        autoLowFallbackFor = null
+        autoRetryCount = 0
+        unavailableTrackSkips = 0
+        radioPendingFor = null
+        cancelBufferingWatchdogs()
+        // Timeline is now [previous, current]; drop the old item and preload
+        // the following one so playback never hits an empty timeline.
+        while (player.mediaItemCount > 1 && player.currentMediaItemIndex > 0) {
+            player.removeMediaItem(0)
+        }
+        appendNextMediaItem()
+        startTransitionLoop()
+    }
 
-                if (duration - player.currentPosition <= PREFETCH_WINDOW_MS) {
-                    prefetchNext()
+    private fun startTransitionLoop() {
+        transitionJob?.cancel()
+        preloadedNextFor = null
+        earlyHandoffDone = false
+        transitionJob = serviceScope.launch {
+            // Apple Music-like seamless transitions:
+            // 1) pre-resolve the next song's /get-stream URL soon after playback
+            //    starts (tiny JSON, no audio bytes competing with the stream);
+            // 2) append the next MediaItem to ExoPlayer's timeline near the end
+            //    so its load control buffers the next audio ahead of time using
+            //    the same SimpleCache key;
+            // 3) hand off ~2 s before the current track ends, with a short
+            //    volume dip, so the next song starts without a buffer spinner.
+            // Eager 24 MB downloads at track start starved mobile streams.
+            var urlResolved = false
+            while (isActive) {
+                delay(1_000L)
+                if (!player.isPlaying) continue
+                // WebM/Opus often reports TIME_UNSET; fall back to catalog duration.
+                val durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+                    ?: queue.current()?.durationSec?.takeIf { it > 0 }?.times(1_000L)
+                    ?: 0L
+                val positionMs = player.currentPosition.coerceAtLeast(0L)
+                val remainingMs = if (durationMs > 0L) durationMs - positionMs else Long.MAX_VALUE
+                if (!urlResolved && positionMs >= PREFETCH_URL_DELAY_MS) {
+                    urlResolved = true
+                    prefetchNextUrl()
+                }
+                val currentId = queue.current()?.videoId
+                if (preloadedNextFor != currentId && remainingMs <= PREFETCH_WINDOW_MS) {
+                    preloadedNextFor = currentId
+                    appendNextMediaItem()
+                }
+                // Repeat ONE must play the full song; let natural end replay it.
+                // Only hand off early on a real player-reported duration so an
+                // inaccurate catalog duration can never cut a song short.
+                val exactDurationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                if (!earlyHandoffDone && queue.repeat != QueueManager.RepeatMode.ONE &&
+                    exactDurationMs > 15_000L && exactDurationMs - positionMs <= EARLY_HANDOFF_MS &&
+                    player.currentMediaItemIndex == 0 && player.mediaItemCount > 1
+                ) {
+                    earlyHandoffDone = true
+                    handoffToNext()
                     break
                 }
             }
         }
     }
 
-    private suspend fun prefetchNext() {
-        val index = queue.nextIndex(userInitiated = true) ?: return
-        val next = queue.snapshot().getOrNull(index) ?: return
-        audioPrefetcher.prefetch(next.videoId, PREFETCH_MAX_BYTES)
+    private fun appendNextMediaItem() {
+        if (!::player.isInitialized || player.currentMediaItem == null) return
+        if (player.mediaItemCount > 1 || queue.repeat == QueueManager.RepeatMode.ONE) return
+        val nextIndex = queue.nextPreloadIndex() ?: return
+        val nextSong = queue.snapshot().getOrNull(nextIndex) ?: return
+        if (nextSong.videoId == queue.current()?.videoId) return
+        player.addMediaItem(buildMediaItem(nextSong))
+    }
+
+    private suspend fun handoffToNext() {
+        val volume = player.volume
+        for (step in 1..3) {
+            player.setVolume(volume * (1f - step / 4f))
+            delay(50L)
+        }
+        // onMediaItemTransition advances the queue and starts the next loop.
+        player.seekToNext()
+        player.setVolume(volume)
+    }
+
+    private fun nextQueueSong(): Song? {
+        val index = queue.nextPreloadIndex() ?: return null
+        return queue.snapshot().getOrNull(index)
+    }
+
+    private suspend fun prefetchNextUrl() {
+        val next = nextQueueSong() ?: return
+        if (isAudioCached(next.videoId)) return
+        withContext(Dispatchers.IO) {
+            runCatching {
+                streamResolver.prefetch(next.videoId, shouldPreferLow(next.videoId))
+            }
+        }
     }
 
     private fun shouldPreferLow(videoId: String): Boolean =
@@ -975,6 +1091,7 @@ class PlaybackService : MediaSessionService() {
         val song = queue.current()?.takeIf { it.videoId == videoId } ?: return
         player.setMediaItem(buildMediaItem(song), player.currentPosition.coerceAtLeast(0L))
         player.prepare()
+        appendNextMediaItem()
         playWithFocus()
     }
 
@@ -1011,9 +1128,10 @@ class PlaybackService : MediaSessionService() {
             player.setMediaItem(buildMediaItem(song))
             player.seekTo(state?.positionMs?.coerceAtLeast(0L) ?: 0L)
             player.prepare()
+            appendNextMediaItem()
             if (state?.playing == true) playWithFocus() else pauseWithFocusAbandon()
             restoredPlayback = true
-            if (player.isPlaying) startPrefetchLoop()
+            if (player.isPlaying) startTransitionLoop()
         }
     }
 

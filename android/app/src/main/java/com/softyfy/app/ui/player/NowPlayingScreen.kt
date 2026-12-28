@@ -1,6 +1,8 @@
 package com.softyfy.app.ui.player
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +29,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,7 +39,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +74,40 @@ fun NowPlayingScreen(
     val scope = rememberCoroutineScope()
     val quality = remember { mutableStateOf(StreamingQuality.AUTO) }
     val showOptions = remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val collapseThresholdPx = with(density) { 90.dp.toPx() }
+    val trackSwipeThresholdPx = with(density) { 68.dp.toPx() }
+    val collapseOffsetY = remember { mutableFloatStateOf(0f) }
+    val trackOffsetX = remember { mutableFloatStateOf(0f) }
+    // Horizontal swipe on the artwork/title skips tracks; the seek Slider and
+    // control buttons are outside this modifier so they never conflict.
+    val horizontalTrackSwipe = Modifier.pointerInput(controller, trackSwipeThresholdPx) {
+        var totalDx = 0f
+        var fired = false
+        detectHorizontalDragGestures(
+            onDragStart = {
+                totalDx = 0f
+                fired = false
+            },
+            onHorizontalDrag = { change, dragAmount ->
+                if (fired) return@detectHorizontalDragGestures
+                totalDx += dragAmount
+                trackOffsetX.floatValue = (trackOffsetX.floatValue + dragAmount).coerceIn(-56f, 56f)
+                change.consume()
+            },
+            onDragEnd = {
+                trackOffsetX.floatValue = 0f
+                if (!fired && totalDx <= -trackSwipeThresholdPx) {
+                    fired = true
+                    controller?.playNextTrack()
+                } else if (!fired && totalDx >= trackSwipeThresholdPx) {
+                    fired = true
+                    controller?.playPreviousTrack()
+                }
+            },
+            onDragCancel = { trackOffsetX.floatValue = 0f },
+        )
+    }
 
     LaunchedEffect(Unit) {
         prefs.streamingQuality.collect { quality.value = it }
@@ -81,13 +121,40 @@ fun NowPlayingScreen(
                 Brush.verticalGradient(
                     listOf(Color(0x17FF4E45), Color(0x00000000), Color(0x00000000)),
                 )
-            ),
+            )
+            .pointerInput(onCollapse, collapseThresholdPx) {
+                var downward = 0f
+                var upward = 0f
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        downward = 0f
+                        upward = 0f
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (dragAmount > 0f) {
+                            downward += dragAmount
+                            upward = 0f
+                        } else {
+                            upward += -dragAmount
+                            if (upward > 8f) downward = 0f
+                        }
+                        collapseOffsetY.floatValue = downward.coerceIn(0f, 140f)
+                        change.consume()
+                    },
+                    onDragEnd = {
+                        collapseOffsetY.floatValue = 0f
+                        if (downward >= collapseThresholdPx) onCollapse()
+                    },
+                    onDragCancel = { collapseOffsetY.floatValue = 0f },
+                )
+            },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .graphicsLayer { translationY = collapseOffsetY.floatValue * 0.25f },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
@@ -137,11 +204,18 @@ fun NowPlayingScreen(
             Spacer(modifier = Modifier.weight(1f))
 
             BoxWithConstraints(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(horizontalTrackSwipe),
                 contentAlignment = Alignment.Center,
             ) {
                 val artSize = minOf(maxWidth * 0.74f, 330.dp, maxHeight * 0.36f)
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.graphicsLayer {
+                        translationX = trackOffsetX.floatValue * 0.45f
+                    },
+                ) {
                     Box(
                         modifier = Modifier
                             .size(artSize + 16.dp)
@@ -165,7 +239,12 @@ fun NowPlayingScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(horizontalTrackSwipe)
+                        .graphicsLayer { translationX = trackOffsetX.floatValue * 0.35f },
+                ) {
                     Text(
                         text = ui.title.ifBlank { "Nothing playing" },
                         color = SoftyFyColors.Fg,
