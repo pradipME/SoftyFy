@@ -28,6 +28,13 @@ data class PersistedPlayback(
     val savedAtMs: Long = 0L,
 )
 
+/** Remembers the previous Home queries and song IDs so each refresh brings new music. */
+@Serializable
+data class HomeRefreshMemory(
+    val sections: MutableMap<String, List<String>> = mutableMapOf(),
+    val queries: MutableMap<String, List<String>> = mutableMapOf(),
+)
+
 class PrefsDataStore(private val context: Context) {
     companion object {
         private val MEMBER_ID = stringPreferencesKey("member_id")
@@ -37,6 +44,7 @@ class PrefsDataStore(private val context: Context) {
         private val HISTORY = stringPreferencesKey("history_songs")
         private val LAST_PLAYBACK = stringPreferencesKey("last_playback")
         private val ACTIVE_ROOM_CODE = stringPreferencesKey("active_room_code")
+        private val HOME_REFRESH_MEMORY = stringPreferencesKey("home_refresh_memory")
 
         private const val HISTORY_LIMIT = 50
         private const val FAVORITE_LIMIT = 200
@@ -130,5 +138,16 @@ class PrefsDataStore(private val context: Context) {
 
     suspend fun savePlayback(playback: PersistedPlayback) {
         context.dataStore.edit { it[LAST_PLAYBACK] = json.encodeToString(playback) }
+    }
+
+    suspend fun getHomeRefreshMemory(): HomeRefreshMemory = context.dataStore.data.first()
+        .let { preferences ->
+            val raw = preferences[HOME_REFRESH_MEMORY].orEmpty()
+            if (raw.isBlank()) HomeRefreshMemory()
+            else runCatching { json.decodeFromString<HomeRefreshMemory>(raw) }.getOrDefault(HomeRefreshMemory())
+        }
+
+    suspend fun saveHomeRefreshMemory(memory: HomeRefreshMemory) {
+        context.dataStore.edit { it[HOME_REFRESH_MEMORY] = json.encodeToString(memory) }
     }
 }

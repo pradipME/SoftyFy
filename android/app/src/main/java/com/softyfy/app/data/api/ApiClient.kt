@@ -21,7 +21,9 @@ object ApiClient {
 
     val okHttp: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        // /get-stream can take up to ~55 s on the Termux backend when yt-dlp
+        // falls back across YouTube player clients; never time out before it.
+        .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val request = chain.request().newBuilder()

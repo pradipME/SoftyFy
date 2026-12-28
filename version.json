@@ -1,6 +1,6 @@
 {
-  "versionCode": 9,
-  "versionName": "0.9.0-native",
-  "notes": "Replaced the Home refresh button with pull-down-to-refresh and fixed the MiniPlayer overlap/glitch when starting a song from an album or artist page.",
+  "versionCode": 10,
+  "versionName": "0.10.0-native",
+  "notes": "Fixed endless buffering by removing eager prefetch/cache lock contention, faster low-quality fallback and stalled stream recovery; album Now Playing / MiniPlayer overlap, PWA-style pull-to-refresh, fresh deduplicated Home songs and album shuffle playback.",
   "apkUrl": "https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk"
 }

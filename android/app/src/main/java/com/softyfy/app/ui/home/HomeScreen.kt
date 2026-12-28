@@ -16,14 +16,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.ExperimentalMaterialApi
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.runtime.key
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +54,7 @@ import com.softyfy.app.data.local.HomeAlbumShelfCache
 import com.softyfy.app.data.local.HomeFeedCache
 import com.softyfy.app.data.local.HomeFeedSnapshot
 import com.softyfy.app.data.local.HomeRecommendationCache
+import com.softyfy.app.data.local.PrefsDataStore
 import com.softyfy.app.data.model.Song
 import com.softyfy.app.data.repository.MusicRepository
 import com.softyfy.app.ui.components.CoverImage
@@ -85,17 +87,33 @@ private val HOME_FILTERS = listOf(
     "For you", "Trending", "Bollywood", "Lofi", "New", "DHH", "English",
 )
 
-private val FILTER_QUERIES = mapOf(
-    "Trending" to "top trending songs India 2026",
-    "Bollywood" to "bollywood trending songs",
-    "Lofi" to "lofi chill songs",
-    "New" to "new hindi movie songs",
-    "DHH" to "punjabi dhh hits",
-    "English" to "trending english pop hits",
+private val FILTER_TAGS = mapOf(
+    "Trending" to "trending",
+    "Bollywood" to "bollywood",
+    "Lofi" to "lofi",
+    "New" to "new",
+    "DHH" to "dhh",
+    "English" to "english",
 )
 
-private data class HomeRecommendation(val eyebrow: String, val title: String, val tag: String, val songs: List<Song>)
-private data class HomeAlbumShelf(val eyebrow: String, val title: String, val tag: String, val albums: List<com.softyfy.app.data.api.AlbumRefDto>)
+private val HERO_TAG_ORDER = listOf("trending", "bollywood", "new", "dhh", "lofi", "english")
+
+private data class HomeRecommendation(
+    val id: String,
+    val eyebrow: String,
+    val title: String,
+    val tag: String,
+    val songs: List<Song>,
+)
+
+private data class HomeAlbumShelf(
+    val id: String,
+    val eyebrow: String,
+    val title: String,
+    val tag: String,
+    val albums: List<com.softyfy.app.data.api.AlbumRefDto>,
+)
+
 private data class FiveHomeResults(
     val charts: ChartsDto?,
     val releases: NewReleasesDto?,
@@ -105,22 +123,24 @@ private data class FiveHomeResults(
 )
 
 /** Drop blank/duplicate entries before a song list reaches Home or the queue. */
-private fun List<Song>.homeSongs(): List<Song> =
-    filter { it.videoId.isNotBlank() && it.title.isNotBlank() }.distinctBy { it.videoId }
+private fun List<Song>.homeSongs(): List<Song> = HomeFeedLogic.cleanSongs(this)
+
 private val HOME_RECOMMENDATION_QUERIES = listOf(
-    Triple("Trending now", "Trending in India", "trending" to "top trending songs India latest viral Hindi Punjabi music"),
-    Triple("Fresh drops", "New music", "new" to "new Hindi Indian music releases latest songs"),
-    Triple("Bollywood", "New Bollywood trending", "bollywood" to "latest Bollywood film songs trending"),
-    Triple("Desi Hip Hop", "DHH on the rise", "dhh" to "Indian hip hop Hindi rap songs latest"),
-    Triple("Take it slow", "Lofi for the moment", "lofi" to "Hindi Indian lofi chill songs"),
-    Triple("Global", "Trending English hits", "english" to "global English pop hits trending songs"),
-)
-private val HOME_ALBUM_QUERIES = listOf(
-    Triple("Made for Hindi music", "Popular Hindi albums", "bollywood" to "popular Hindi film albums Bollywood"),
-    Triple("Slow it down", "Hindi lofi albums", "lofi" to "Hindi lofi albums chill beats"),
-    Triple("Desi hip hop", "Rap albums", "dhh" to "Indian hip hop rap albums"),
+    "yt-trending" to Triple("Trending now", "Trending in India", "trending"),
+    "yt-new" to Triple("Fresh drops", "New music", "new"),
+    "yt-bollywood" to Triple("Bollywood", "New Bollywood trending", "bollywood"),
+    "yt-dhh" to Triple("Desi Hip Hop", "DHH on the rise", "dhh"),
+    "yt-lofi" to Triple("Take it slow", "Lofi for the moment", "lofi"),
+    "yt-english" to Triple("Global", "Trending English hits", "english"),
 )
 
+private val HOME_ALBUM_QUERIES = listOf(
+    "albums-hindi" to Triple("Made for Hindi music", "Popular Hindi albums", "bollywood"),
+    "albums-lofi" to Triple("Slow it down", "Hindi lofi albums", "lofi"),
+    "albums-rap" to Triple("Desi hip hop", "Rap albums", "dhh"),
+)
+
+@OptIn(ExperimentalMaterialApi::class)
 @Composable
 fun HomeScreen(
     controllerState: MutableState<MediaController?>,
@@ -132,6 +152,7 @@ fun HomeScreen(
 ) {
     val repository = remember { MusicRepository() }
     val context = LocalContext.current
+    val prefs = remember { PrefsDataStore(context) }
     val homeFeedCache = remember { HomeFeedCache(context) }
     val scope = rememberCoroutineScope()
     val refreshToken = remember { mutableIntStateOf(0) }
@@ -141,7 +162,6 @@ fun HomeScreen(
     val listState = rememberLazyListState()
 
     val filter = remember { mutableStateOf("For you") }
-    val query = remember { mutableStateOf("") }
     val songs = remember { mutableStateOf<List<Song>>(emptyList()) }
     val charts = remember { mutableStateOf<ChartsDto?>(null) }
     val releases = remember { mutableStateOf<NewReleasesDto?>(null) }
@@ -155,37 +175,43 @@ fun HomeScreen(
     val loading = remember { mutableStateOf(false) }
     val recommendations = remember { mutableStateOf<List<HomeRecommendation>>(emptyList()) }
     val albumShelves = remember { mutableStateOf<List<HomeAlbumShelf>>(emptyList()) }
-    val pullDistance = remember { mutableStateOf(0f) }
 
     fun refreshHome() {
         if (refreshing.value) return
         refreshing.value = true
         repository.clearMemoryCache()
         homeFeedCache.clear()
-        charts.value = null
-        releases.value = null
-        categories.value = null
-        recommendations.value = emptyList()
-        albumShelves.value = emptyList()
+        songs.value = emptyList()
+        error.value = null
+        // Like a browser/PWA reload: keep the current mix visible until fresh
+        // songs arrive, then replace it in one shot.
         feedLoading.value = true
         albumLoading.value = true
         filter.value = "For you"
         refreshToken.intValue++
     }
 
+    val pullRefreshState = rememberPullRefreshState(
+        refreshing = refreshing.value,
+        onRefresh = ::refreshHome,
+    )
+
     LaunchedEffect(refreshToken.intValue) {
-        refreshing.value = refreshToken.intValue > 0
+        val isRefresh = refreshToken.intValue > 0
+        val memory = prefs.getHomeRefreshMemory()
         // Cold start: show the last saved Home songs immediately, then refresh.
-        if (refreshToken.intValue == 0) {
+        if (!isRefresh) {
             homeFeedCache.loadFresh()?.let { snapshot ->
                 charts.value = snapshot.charts
                 releases.value = snapshot.releases
                 categories.value = snapshot.categories
-                recommendations.value = snapshot.recommendations.map {
-                    HomeRecommendation(it.eyebrow, it.title, it.tag, it.songs.homeSongs())
+                recommendations.value = snapshot.recommendations.mapIndexed { index, it ->
+                    val id = HOME_RECOMMENDATION_QUERIES.getOrNull(index)?.first ?: "rec-$index"
+                    HomeRecommendation(id, it.eyebrow, it.title, it.tag, it.songs.homeSongs())
                 }
-                albumShelves.value = snapshot.albumShelves.map {
-                    HomeAlbumShelf(it.eyebrow, it.title, it.tag, it.albums)
+                albumShelves.value = snapshot.albumShelves.mapIndexed { index, it ->
+                    val id = HOME_ALBUM_QUERIES.getOrNull(index)?.first ?: "albums-$index"
+                    HomeAlbumShelf(id, it.eyebrow, it.title, it.tag, it.albums)
                 }
                 feedLoading.value = false
                 albumLoading.value = false
@@ -201,59 +227,97 @@ fun HomeScreen(
         // Cap parallel tunnel requests to 3 so the Home feed stays responsive.
         val gate = Semaphore(3)
         launch {
-            val (loadedCharts, loadedReleases, loadedCategories, loadedAlbums, loadedRecommendations) = coroutineScope {
-                val chartsDeferred = async { runCatching { repository.charts() }.getOrNull() }
-                val releasesDeferred = async { runCatching { repository.newReleases() }.getOrNull() }
-                val categoriesDeferred = async { runCatching { repository.categories() }.getOrNull() }
-                val albumsDeferred = async {
-                    HOME_ALBUM_QUERIES.map { (eyebrow, title, taggedQuery) -> async {
-                        gate.withPermit {
-                            val (tag, term) = taggedQuery
-                            runCatching { repository.searchAll(term, 16).albums }.getOrNull()
-                                ?.distinctBy { it.browseId }?.take(12)?.takeIf { it.isNotEmpty() }
-                                ?.let { HomeAlbumShelf(eyebrow, title, tag, it) }
-                        }
-                    } }.awaitAll().filterNotNull()
+            try {
+                val (loadedCharts, loadedReleases, loadedCategories, loadedAlbums, loadedRecommendations) = coroutineScope {
+                    val chartsDeferred = async { runCatching { repository.charts() }.getOrNull() }
+                    val releasesDeferred = async { runCatching { repository.newReleases() }.getOrNull() }
+                    val categoriesDeferred = async { runCatching { repository.categories() }.getOrNull() }
+                    val albumsDeferred = async {
+                        HOME_ALBUM_QUERIES.map { (id, meta) -> async {
+                            gate.withPermit {
+                                val (eyebrow, title, tag) = meta
+                                val term = HomeFeedLogic.nextQuery(
+                                    id, HomeFeedLogic.ALBUM_TOPIC_QUERIES[id].orEmpty(), memory,
+                                )
+                                runCatching { repository.searchAll(term, 16).albums }.getOrNull()
+                                    ?.distinctBy { it.browseId }?.take(12)?.takeIf { it.isNotEmpty() }
+                                    ?.let { HomeAlbumShelf(id, eyebrow, title, tag, it) }
+                            }
+                        } }.awaitAll().filterNotNull()
+                    }
+                    val recommendationsDeferred = async {
+                        HOME_RECOMMENDATION_QUERIES.map { (id, meta) -> async {
+                            gate.withPermit {
+                                val (eyebrow, title, tag) = meta
+                                val term = HomeFeedLogic.nextQuery(
+                                    tag, HomeFeedLogic.TOPIC_QUERIES[tag].orEmpty(), memory,
+                                )
+                                runCatching { repository.search(term, 30) }.getOrNull()
+                                    ?.takeIf { it.isNotEmpty() }
+                                    ?.let { HomeRecommendation(id, eyebrow, title, tag, it) }
+                            }
+                        } }.awaitAll().filterNotNull()
+                    }
+                    FiveHomeResults(
+                        chartsDeferred.await(),
+                        releasesDeferred.await(),
+                        categoriesDeferred.await(),
+                        albumsDeferred.await(),
+                        recommendationsDeferred.await(),
+                    )
                 }
-                val recommendationsDeferred = async {
-                    HOME_RECOMMENDATION_QUERIES.map { (eyebrow, title, taggedQuery) -> async {
-                        gate.withPermit {
-                            val (tag, term) = taggedQuery
-                            runCatching { repository.search(term, 30) }.getOrNull()
-                                ?.let { HomeRecommendation(eyebrow, title, tag, it.homeSongs().take(18)) }
-                        }
-                    } }.awaitAll().filterNotNull()
+
+                // PWA-equivalent selection: chart songs first (global dedupe), then
+                // topic shelves in relevance order with fresh-first memory.
+                val seen = mutableSetOf<String>()
+                val selectedSections = mutableListOf<HomeRecommendation>()
+                loadedCharts?.let { loaded ->
+                    val chartSongs = HomeFeedLogic.selectHomeSongs(
+                        "yt-charts",
+                        loaded.trending.orEmpty().map(Song::from) +
+                            loaded.topSongs.orEmpty().map(Song::from) +
+                            loaded.viral.orEmpty().map(Song::from),
+                        memory,
+                        seen,
+                    )
+                    if (chartSongs.isNotEmpty()) {
+                        selectedSections.add(
+                            HomeRecommendation("yt-charts", "Trending charts", "Top music right now", "trending", chartSongs),
+                        )
+                    }
                 }
-                FiveHomeResults(
-                    chartsDeferred.await(),
-                    releasesDeferred.await(),
-                    categoriesDeferred.await(),
-                    albumsDeferred.await(),
-                    recommendationsDeferred.await(),
-                )
-            }
-            if (loadedCharts != null) charts.value = loadedCharts
-            if (loadedReleases != null) releases.value = loadedReleases
-            if (loadedCategories != null) categories.value = loadedCategories
-            if (loadedAlbums.isNotEmpty()) albumShelves.value = loadedAlbums
-            if (loadedRecommendations.isNotEmpty()) recommendations.value = loadedRecommendations
-            feedLoading.value = false
-            albumLoading.value = false
-            refreshing.value = false
-            if (loadedCharts != null || loadedRecommendations.isNotEmpty()) {
-                homeFeedCache.save(
-                    HomeFeedSnapshot(
-                        charts = loadedCharts ?: charts.value,
-                        releases = loadedReleases ?: releases.value,
-                        categories = loadedCategories ?: categories.value,
-                        recommendations = (loadedRecommendations.ifEmpty {
-                            recommendations.value
-                        }).map { HomeRecommendationCache(it.eyebrow, it.title, it.tag, it.songs) },
-                        albumShelves = (loadedAlbums.ifEmpty {
-                            albumShelves.value
-                        }).map { HomeAlbumShelfCache(it.eyebrow, it.title, it.tag, it.albums) },
-                    ),
-                )
+                loadedRecommendations.forEach { section ->
+                    val selected = HomeFeedLogic.selectHomeSongs(section.id, section.songs, memory, seen)
+                    if (selected.isNotEmpty()) selectedSections.add(section.copy(songs = selected))
+                }
+
+                if (loadedCharts != null) charts.value = loadedCharts
+                if (loadedReleases != null) releases.value = loadedReleases
+                if (loadedCategories != null) categories.value = loadedCategories
+                if (loadedAlbums.isNotEmpty()) albumShelves.value = loadedAlbums
+                if (selectedSections.isNotEmpty()) recommendations.value = selectedSections
+                feedLoading.value = false
+                albumLoading.value = false
+                if (isRefresh || loadedCharts != null || loadedRecommendations.isNotEmpty()) {
+                    prefs.saveHomeRefreshMemory(memory)
+                }
+                if (loadedCharts != null || selectedSections.isNotEmpty()) {
+                    homeFeedCache.save(
+                        HomeFeedSnapshot(
+                            charts = loadedCharts ?: charts.value,
+                            releases = loadedReleases ?: releases.value,
+                            categories = loadedCategories ?: categories.value,
+                            recommendations = (selectedSections.ifEmpty {
+                                recommendations.value
+                            }).map { HomeRecommendationCache(it.eyebrow, it.title, it.tag, it.songs) },
+                            albumShelves = (loadedAlbums.ifEmpty {
+                                albumShelves.value
+                            }).map { HomeAlbumShelfCache(it.eyebrow, it.title, it.tag, it.albums) },
+                        ),
+                    )
+                }
+            } finally {
+                refreshing.value = false
             }
         }
         launch {
@@ -266,24 +330,21 @@ fun HomeScreen(
         }
     }
 
-    fun runSearch(term: String) {
-        val trimmed = term.trim()
-        if (trimmed.isBlank()) return
-        scope.launch {
-            loading.value = true
-            error.value = null
-            runCatching { repository.search(trimmed) }
-                .onSuccess { songs.value = it.homeSongs() }
-                .onFailure { error.value = it.message ?: "Search failed" }
-            loading.value = false
-        }
-    }
-
     fun selectFilter(next: String) {
         filter.value = next
         songs.value = emptyList()
         error.value = null
-        FILTER_QUERIES[next]?.let { runSearch(it) }
+        val tag = FILTER_TAGS[next] ?: return
+        scope.launch {
+            val memory = prefs.getHomeRefreshMemory()
+            val term = HomeFeedLogic.nextQuery(tag, HomeFeedLogic.TOPIC_QUERIES[tag].orEmpty(), memory)
+            prefs.saveHomeRefreshMemory(memory)
+            loading.value = true
+            runCatching { repository.search(term, 30) }
+                .onSuccess { songs.value = it.homeSongs() }
+                .onFailure { error.value = it.message ?: "Search failed" }
+            loading.value = false
+        }
     }
 
     fun playQueue(queue: List<Song>, index: Int) {
@@ -340,60 +401,24 @@ fun HomeScreen(
 
     val showCharts = filter.value == "For you" || filter.value == "Trending" || filter.value == "New"
     val showMediaRows = filter.value == "For you" || filter.value == "New"
-    val heroSongs = when (filter.value) {
-        "For you" -> (recommendations.value.flatMap { it.songs } + topSongs + trending + viral)
-        "Trending" -> (recommendations.value.filter { it.tag == "trending" }.flatMap { it.songs } + trending + topSongs + viral)
-        else -> (recommendations.value.filter { it.tag.equals(filter.value, true) }.flatMap { it.songs } + songs.value)
-    }.homeSongs().take(9)
+    val heroSongs = if (filter.value == "For you") {
+        val pools = HERO_TAG_ORDER.map { tag ->
+            recommendations.value.filter { it.tag == tag }.map { it.songs }
+        }.map { HomeFeedLogic.interleaveHomeSongs(it, 90) }
+        HomeFeedLogic.interleaveHomeSongs(pools, 9)
+    } else {
+        val tag = FILTER_TAGS[filter.value]
+        val matching = recommendations.value.filter { it.tag == tag }.flatMap { it.songs }
+        HomeFeedLogic.interleaveHomeSongs(listOf(matching, songs.value), 9)
+    }
 
+    Box(modifier = modifier.fillMaxSize()) {
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize().padding(horizontal = 15.dp, vertical = 8.dp)
-            .pointerInput(Unit) {
-                var drag = 0f
-                detectVerticalDragGestures(
-                    onVerticalDrag = { change, amount ->
-                        if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 && amount > 0) {
-                            drag += amount
-                            pullDistance.value = drag
-                            change.consume()
-                        }
-                    },
-                    onDragEnd = {
-                        if (drag > 85f) refreshHome()
-                        drag = 0f
-                        pullDistance.value = 0f
-                    },
-                    onDragCancel = {
-                        drag = 0f
-                        pullDistance.value = 0f
-                    },
-                )
-            },
+        modifier = Modifier.fillMaxSize().padding(horizontal = 15.dp, vertical = 8.dp)
+            .pullRefresh(pullRefreshState),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        if (refreshing.value || pullDistance.value > 0f) {
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    if (refreshing.value) {
-                        CircularProgressIndicator(color = SoftyFyColors.Accent, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("  Refreshing your mix", color = SoftyFyColors.Muted, fontSize = 11.sp)
-                    } else {
-                        CircularProgressIndicator(
-                            progress = { (pullDistance.value / 85f).coerceIn(0f, 1f) },
-                            color = SoftyFyColors.Accent,
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Text(
-                            if (pullDistance.value >= 85f) "  Release to refresh" else "  Pull down to refresh",
-                            color = SoftyFyColors.Muted,
-                            fontSize = 11.sp,
-                        )
-                    }
-                }
-            }
-        }
         item {
             Row(
                 modifier = Modifier
@@ -496,11 +521,12 @@ fun HomeScreen(
             item { Text(message, color = SoftyFyColors.Accent, fontSize = 12.sp) }
         }
 
-        if (query.value.isNotBlank() && songs.value.isNotEmpty()) {
+        if (filter.value != "For you" && songs.value.isNotEmpty()) {
             item {
                 MetroSectionHeading(
-                    title = "Search results",
-                    onMore = { query.value = ""; songs.value = emptyList() },
+                    title = "${filter.value} picks",
+                    eyebrow = "Fresh search",
+                    onMore = { songs.value = emptyList() },
                 )
             }
             item {
@@ -629,6 +655,14 @@ fun HomeScreen(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         }
+    }
+    PullRefreshIndicator(
+        refreshing = refreshing.value,
+        state = pullRefreshState,
+        modifier = Modifier.align(Alignment.TopCenter),
+        backgroundColor = SoftyFyColors.Elevated,
+        contentColor = SoftyFyColors.Accent,
+    )
     }
 }
 

@@ -29,6 +29,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
@@ -97,9 +98,11 @@ class PlaybackService : MediaSessionService() {
         private const val PLACEHOLDER_SCHEME = "softyfy"
         private const val PLACEHOLDER_HOST = "track"
         private const val CACHE_SIZE_BYTES = 300L * 1024L * 1024L
-        private const val PREFETCH_WINDOW_MS = 30_000L
-        private const val PREFETCH_START_DELAY_MS = 4_000L
-        private const val HIGH_QUALITY_BUFFER_FALLBACK_MS = 8_000L
+        private const val PREFETCH_WINDOW_MS = 20_000L
+        private const val PREFETCH_MAX_BYTES = 1_500L * 1024L
+        private const val HIGH_QUALITY_BUFFER_FALLBACK_MS = 3_500L
+        private const val STALL_RECOVERY_MS = 7_000L
+        private const val MAX_STALL_RECOVERIES = 2
 
         private const val TAG = "SoftyFyPlayback"
         private const val FOREGROUND_NOTIFICATION_ID = 202605
@@ -151,6 +154,9 @@ class PlaybackService : MediaSessionService() {
     private var autoLowFallbackFor: String? = null
     private var prefetchJob: Job? = null
     private var bufferingFallbackJob: Job? = null
+    private var stallRecoveryJob: Job? = null
+    private var lastStallMediaId: String? = null
+    private var stallRecoveryCount = 0
     private var selectionResolveJob: Job? = null
     private var focusRetryJob: Job? = null
     private var selectionGeneration = 0
@@ -193,8 +199,8 @@ class PlaybackService : MediaSessionService() {
             .setDefaultRequestProperties(
                 mapOf(TUNNEL_SKIP_HEADER to TUNNEL_SKIP_VALUE),
             )
-            .setConnectTimeoutMs(20_000)
-            .setReadTimeoutMs(30_000)
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(15_000)
             .setAllowCrossProtocolRedirects(true)
 
         val audioCacheDir = File(cacheDir, "audio-cache").apply { mkdirs() }
@@ -212,10 +218,14 @@ class PlaybackService : MediaSessionService() {
             resolveDataSpec(dataSpec)
         }
 
+        // FLAG_BLOCK_ON_CACHE makes ExoPlayer wait on the cache region lock while
+        // another download (e.g. prefetch) holds it, which shows up as endless
+        // buffering on mobile networks. IGNORE_CACHE_ON_ERROR alone keeps cache
+        // hits fast without ever blocking the playback loader thread.
         cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(resolvingFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR or CacheDataSource.FLAG_BLOCK_ON_CACHE)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         audioPrefetcher = AudioPrefetcher(
             cacheDataSourceFactory = cacheDataSourceFactory,
@@ -237,6 +247,15 @@ class PlaybackService : MediaSessionService() {
 
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
+            // DefaultLoadControl waits for ~50 s of audio before starting and
+            // ~5 s after a stall. On weak mobile data that reads as endless
+            // buffering. Start after ~1 s of audio and keep a lean 12-45 s window.
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(12_000, 45_000, 1_000, 1_500)
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build(),
+            )
             .build()
             .apply {
                 setAudioAttributes(
@@ -253,25 +272,31 @@ class PlaybackService : MediaSessionService() {
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         if (playbackState == Player.STATE_ENDED) playNext()
                         if (playbackState == Player.STATE_BUFFERING) {
-                            bufferingFallbackJob?.cancel()
-                            val bufferingMediaId = currentMediaItem?.mediaId
+                            cancelBufferingWatchdogs()
+                            val bufferingMediaId = currentMediaItem?.mediaId.orEmpty()
+                            // Slow/high-bitrate stream: switch to the low variant quickly.
                             bufferingFallbackJob = serviceScope.launch {
                                 delay(HIGH_QUALITY_BUFFER_FALLBACK_MS)
-                                if (this@PlaybackService.player.playbackState == Player.STATE_BUFFERING &&
-                                    this@PlaybackService.player.playWhenReady &&
-                                    bufferingMediaId == this@PlaybackService.player.currentMediaItem?.mediaId &&
-                                    streamingQuality == StreamingQuality.AUTO
-                                ) {
-                                    switchCurrentTrackToLow(bufferingMediaId.orEmpty())
+                                if (stillBuffering(bufferingMediaId) && streamingQuality == StreamingQuality.AUTO) {
+                                    switchCurrentTrackToLow(bufferingMediaId)
                                 }
                             }
+                            // Stalled stream (expired/IP-bound URL or dead CDN edge):
+                            // refresh the signed URL and restart at the same position.
+                            stallRecoveryJob = serviceScope.launch {
+                                delay(STALL_RECOVERY_MS)
+                                if (stillBuffering(bufferingMediaId)) recoverStalledTrack(bufferingMediaId)
+                            }
                         } else {
-                            bufferingFallbackJob?.cancel()
+                            cancelBufferingWatchdogs()
                         }
                     }
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         if (isPlaying) {
+                            cancelBufferingWatchdogs()
+                            lastStallMediaId = null
+                            stallRecoveryCount = 0
                             lastErrorMediaId = null
                             autoRetryCount = 0
                             unavailableTrackSkips = 0
@@ -877,31 +902,65 @@ class PlaybackService : MediaSessionService() {
         queue.current()?.let(::resolveAndPlay)
     }
 
+    private fun cancelBufferingWatchdogs() {
+        bufferingFallbackJob?.cancel()
+        stallRecoveryJob?.cancel()
+    }
+
+    private fun stillBuffering(mediaId: String): Boolean =
+        ::player.isInitialized &&
+            player.playbackState == Player.STATE_BUFFERING &&
+            player.playWhenReady &&
+            player.currentMediaItem?.mediaId == mediaId
+
+    private fun recoverStalledTrack(mediaId: String) {
+        if (mediaId.isBlank()) return
+        if (lastStallMediaId != mediaId) {
+            lastStallMediaId = mediaId
+            stallRecoveryCount = 1
+        } else {
+            stallRecoveryCount += 1
+        }
+        if (stallRecoveryCount >= MAX_STALL_RECOVERIES) {
+            if (streamingQuality == StreamingQuality.AUTO && !shouldPreferLow(mediaId)) {
+                switchCurrentTrackToLow(mediaId)
+            } else if (!skipUnavailableTrack(mediaId)) {
+                showStreamError(mediaId)
+            }
+            return
+        }
+        // Force a fresh /get-stream resolution; the cached signed URL may have
+        // expired or been signed for the backend's IP.
+        invalidateStream(mediaId)
+        val song = queue.current()?.takeIf { it.videoId == mediaId } ?: return
+        player.setMediaItem(buildMediaItem(song), player.currentPosition.coerceAtLeast(0L))
+        player.prepare()
+        playWithFocus()
+    }
+
     private fun startPrefetchLoop() {
         prefetchJob?.cancel()
         prefetchJob = serviceScope.launch {
-            // Start warming the next song's audio right away, not just 30s
-            // before the end, so track switches have no buffering gap.
-            delay(PREFETCH_START_DELAY_MS)
-            prefetchNext(force = false)
+            // Only warm the next song near the end of the current one. Eager
+            // 24 MB prefetch at track start starves the active audio stream on
+            // mobile data and causes constant buffering.
             while (isActive) {
                 delay(2_000L)
                 val duration = player.duration
                 if (!player.isPlaying || duration == C.TIME_UNSET || duration <= 0L) continue
 
                 if (duration - player.currentPosition <= PREFETCH_WINDOW_MS) {
-                    prefetchNext(force = true)
+                    prefetchNext()
                     break
                 }
             }
         }
     }
 
-    private suspend fun prefetchNext(force: Boolean = false) {
+    private suspend fun prefetchNext() {
         val index = queue.nextIndex(userInitiated = true) ?: return
         val next = queue.snapshot().getOrNull(index) ?: return
-        if (!force && isAudioCached(next.videoId)) return
-        audioPrefetcher.prefetch(next.videoId)
+        audioPrefetcher.prefetch(next.videoId, PREFETCH_MAX_BYTES)
     }
 
     private fun shouldPreferLow(videoId: String): Boolean =

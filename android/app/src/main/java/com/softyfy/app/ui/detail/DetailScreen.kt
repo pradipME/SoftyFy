@@ -288,9 +288,11 @@ fun DetailScreen(
                                             .border(BorderStroke(1.dp, Color(0x1AFFFFFF)), CircleShape)
                                             .background(Color(0xFF141416))
                                             .clickable {
+                                                val shuffled = data.tracks.shuffled()
+                                                if (shuffled.isEmpty()) return@clickable
                                                 controllerState.value?.playSong(
-                                                    data.tracks.first(),
-                                                    data.tracks.shuffled(),
+                                                    shuffled.first(),
+                                                    shuffled,
                                                     0,
                                                 )
                                             }
