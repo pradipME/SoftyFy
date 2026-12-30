@@ -2,7 +2,11 @@ package com.softyfy.app.player
 
 import com.softyfy.app.data.repository.StreamVariants
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class StreamResolverTest {
 
@@ -44,5 +48,34 @@ class StreamResolverTest {
         )
 
         assertEquals("low", resolver.resolvedUrl("video-1"))
+    }
+
+    @Test
+    fun concurrent_resolutions_share_one_backend_call() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var attempts = 0
+        val resolver = StreamResolver(
+            fetch = {
+                attempts++
+                started.countDown()
+                assertTrue(release.await(5, TimeUnit.SECONDS))
+                StreamVariants("high", "low")
+            },
+        )
+
+        val first = Thread { assertEquals("high", resolver.resolvedUrl("video-1")) }
+        val second = Thread { assertEquals("high", resolver.resolvedUrl("video-1")) }
+        first.start()
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        assertTrue(resolver.isResolving)
+        second.start()
+        Thread.sleep(50)
+        release.countDown()
+        first.join(5_000)
+        second.join(5_000)
+
+        assertEquals(1, attempts)
+        assertFalse(resolver.isResolving)
     }
 }

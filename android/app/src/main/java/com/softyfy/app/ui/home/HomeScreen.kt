@@ -8,17 +8,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.PullRefreshState
 import androidx.compose.material.pullrefresh.pullRefresh
 import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.runtime.key
@@ -36,7 +35,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,8 +56,6 @@ import com.softyfy.app.data.local.PrefsDataStore
 import com.softyfy.app.data.model.Song
 import com.softyfy.app.data.repository.MusicRepository
 import com.softyfy.app.ui.components.CoverImage
-import com.softyfy.app.ui.components.EyebrowText
-import com.softyfy.app.ui.components.EqualizerBars
 import com.softyfy.app.ui.components.HorizontalMediaRow
 import com.softyfy.app.ui.components.HorizontalSongRow
 import com.softyfy.app.ui.components.MetroChip
@@ -181,11 +177,6 @@ fun HomeScreen(
         filter.value = "For you"
         refreshToken.intValue++
     }
-
-    val pullRefreshState = rememberPullRefreshState(
-        refreshing = refreshing.value,
-        onRefresh = ::refreshHome,
-    )
 
     LaunchedEffect(refreshToken.intValue) {
         val isRefresh = refreshToken.intValue > 0
@@ -425,7 +416,11 @@ fun HomeScreen(
         HomeFeedLogic.interleaveHomeSongs(listOf(matching, songs.value), 9)
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    HomePullRefresh(
+        modifier = modifier,
+        refreshing = refreshing.value,
+        onRefresh = ::refreshHome,
+    ) { pullRefreshState ->
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().padding(horizontal = 15.dp, vertical = 8.dp)
@@ -469,60 +464,6 @@ fun HomeScreen(
                         enabled = !updateDownloading.value,
                         onClick = ::installUpdate,
                     )
-                }
-            }
-        }
-
-        item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xFF211F27), Color(0xFF17171B), Color(0xFF201B26))
-                        )
-                    )
-                    .padding(14.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SoftyFyColors.Accent.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        EqualizerBars(active = true, sizeScale = 1.4f)
-                    }
-                    Spacer(modifier = Modifier.width(13.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        EyebrowText("Your home mix")
-                        Text(
-                            if (feedLoading.value) "Curating a mix for you" else "Your mix is ready",
-                            color = SoftyFyColors.Fg,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.5).sp,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(top = 4.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(5.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(SoftyFyColors.Accent),
-                            )
-                            Text(
-                                if (feedLoading.value) "Finding your next favorites" else "Fresh picks for you",
-                                color = SoftyFyColors.Muted,
-                                fontSize = 10.sp,
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -669,13 +610,38 @@ fun HomeScreen(
             )
         }
     }
-    PullRefreshIndicator(
-        refreshing = refreshing.value,
-        state = pullRefreshState,
-        modifier = Modifier.align(Alignment.TopCenter),
-        backgroundColor = SoftyFyColors.Elevated,
-        contentColor = SoftyFyColors.Accent,
+    }
+}
+
+/**
+ * Keeps pull-to-refresh state local to a small wrapper so dragging only
+ * recomposes the indicator, never the whole Home feed. A shorter threshold
+ * makes the downward pull feel light and responsive.
+ */
+@OptIn(ExperimentalMaterialApi::class)
+@Composable
+private fun HomePullRefresh(
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable (PullRefreshState) -> Unit,
+) {
+    val state = rememberPullRefreshState(
+        refreshing = refreshing,
+        onRefresh = onRefresh,
+        refreshThreshold = 56.dp,
+        refreshingOffset = 28.dp,
     )
+    Box(modifier = modifier.fillMaxSize()) {
+        content(state)
+        PullRefreshIndicator(
+            refreshing = refreshing,
+            state = state,
+            modifier = Modifier.align(Alignment.TopCenter),
+            backgroundColor = SoftyFyColors.Elevated,
+            contentColor = SoftyFyColors.Accent,
+            scale = true,
+        )
     }
 }
 

@@ -98,13 +98,16 @@ class PlaybackService : MediaSessionService() {
         private const val PLACEHOLDER_SCHEME = "softyfy"
         private const val PLACEHOLDER_HOST = "track"
         private const val CACHE_SIZE_BYTES = 300L * 1024L * 1024L
-        private const val PREFETCH_WINDOW_MS = 30_000L
-        private const val PREFETCH_URL_DELAY_MS = 8_000L
+        // /get-stream can take up to ~55 s on the Termux backend. Start URL
+        // resolution early and pre-buffer the next song well before the end so
+        // lock-screen track changes never wait on a fresh extraction.
+        private const val PREFETCH_WINDOW_MS = 45_000L
+        private const val PREFETCH_URL_DELAY_MS = 2_000L
         private const val CROSSFADE_MS = 6_000L
         private const val CROSSFADE_STEP_MS = 100L
         private const val CROSSFADE_READY_TIMEOUT_MS = 2_500L
-        private const val HIGH_QUALITY_BUFFER_FALLBACK_MS = 3_500L
-        private const val STALL_RECOVERY_MS = 7_000L
+        private const val HIGH_QUALITY_BUFFER_FALLBACK_MS = 5_000L
+        private const val STALL_RECOVERY_MS = 12_000L
         private const val MAX_STALL_RECOVERIES = 2
 
         private const val TAG = "SoftyFyPlayback"
@@ -162,6 +165,8 @@ class PlaybackService : MediaSessionService() {
     private var crossfadeTarget: Song? = null
     private var crossfadeBaseVolume = 1f
     private var crossfadeActive = false
+    @Volatile
+    private var focusVolumeScale = 1f
     private var bufferingFallbackJob: Job? = null
     private var stallRecoveryJob: Job? = null
     private var lastStallMediaId: String? = null
@@ -544,8 +549,22 @@ class PlaybackService : MediaSessionService() {
         applyFocusAction(action)
     }
 
+    /**
+     * Focus churn on the lock screen (keyguard sounds, transient GAIN/LOSS)
+     * must NOT throw away a prepared or in-progress crossfade. Only an actual
+     * pause abandons the overlap; ducking is applied on top of both players.
+     */
+    private fun setFocusVolumeScale(scale: Float) {
+        focusVolumeScale = scale
+        if (!crossfadeActive) player.setVolume(scale)
+    }
+
     private fun applyFocusAction(action: AudioFocusPolicy.Action) {
-        if (action != AudioFocusPolicy.Action.NONE) cancelCrossfade()
+        if (action == AudioFocusPolicy.Action.PAUSE ||
+            action == AudioFocusPolicy.Action.ABANDON
+        ) {
+            cancelCrossfade()
+        }
         when (action) {
             AudioFocusPolicy.Action.NONE -> Unit
             AudioFocusPolicy.Action.REQUEST_FOCUS -> {
@@ -553,7 +572,7 @@ class PlaybackService : MediaSessionService() {
                 if (!requestAudioFocus() && focusPolicy.wantsPlayback) {
                     // Another app or the keyguard briefly holds focus. Stay
                     // playing ducked and keep retrying instead of pausing.
-                    player.setVolume(DUCK_VOLUME)
+                    setFocusVolumeScale(DUCK_VOLUME)
                     focusRetryJob = serviceScope.launch {
                         while (isActive && focusPolicy.wantsPlayback && !focusPolicy.focusHeld) {
                             delay(FOCUS_RETRY_DELAY_MS)
@@ -561,12 +580,14 @@ class PlaybackService : MediaSessionService() {
                             applyFocusAction(focusPolicy.onFocusRetryDenied())
                         }
                     }
+                } else {
+                    setFocusVolumeScale(1f)
                 }
             }
-            AudioFocusPolicy.Action.DUCK -> player.setVolume(DUCK_VOLUME)
+            AudioFocusPolicy.Action.DUCK -> setFocusVolumeScale(DUCK_VOLUME)
             AudioFocusPolicy.Action.RESTORE,
             AudioFocusPolicy.Action.RESUME -> {
-                player.setVolume(1f)
+                setFocusVolumeScale(1f)
                 if (focusPolicy.wantsPlayback && !focusPolicy.pausedByFocus &&
                     player.playbackState != Player.STATE_IDLE && !player.isPlaying
                 ) {
@@ -574,12 +595,12 @@ class PlaybackService : MediaSessionService() {
                 }
             }
             AudioFocusPolicy.Action.PAUSE -> {
-                player.setVolume(1f)
+                setFocusVolumeScale(1f)
                 if (player.isPlaying) player.pause()
             }
             AudioFocusPolicy.Action.ABANDON -> {
                 focusRetryJob?.cancel()
-                player.setVolume(1f)
+                setFocusVolumeScale(1f)
                 runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
             }
         }
@@ -669,6 +690,18 @@ class PlaybackService : MediaSessionService() {
             // Explicit play/pause from the app, notification or lock screen.
             // Track user intent so a transient system focus loss cannot pause
             // a song the user still wants to hear.
+            // System lock-screen transport controls send SEEK_TO_NEXT /
+            // SEEK_TO_PREVIOUS (not our custom commands). Route them through
+            // QueueManager + crossfade so they reuse the pre-buffered song
+            // instead of calling player.seekToNext() on a 1-item timeline.
+            if (playerCommand == Player.COMMAND_SEEK_TO_NEXT) {
+                playNext(userInitiated = true)
+                return SessionResult.RESULT_SUCCESS
+            }
+            if (playerCommand == Player.COMMAND_SEEK_TO_PREVIOUS) {
+                playPrevious()
+                return SessionResult.RESULT_SUCCESS
+            }
             if (playerCommand == Player.COMMAND_PLAY_PAUSE) {
                 if (player.isPlaying) {
                     cancelCrossfade()
@@ -954,8 +987,8 @@ class PlaybackService : MediaSessionService() {
             val secondary = crossfadePlayer
             if (secondary != null && secondary.playbackState == Player.STATE_READY) {
                 crossfadeTarget = crossfadeCandidate
-                crossfadeBaseVolume = player.volume
-                secondary.setVolume(crossfadeBaseVolume)
+                crossfadeBaseVolume = 1f
+                secondary.setVolume(crossfadeBaseVolume * focusVolumeScale)
                 secondary.seekTo(0)
                 secondary.play()
                 finishCrossfade()
@@ -1012,7 +1045,8 @@ class PlaybackService : MediaSessionService() {
         ::player.isInitialized &&
             player.playbackState == Player.STATE_BUFFERING &&
             player.playWhenReady &&
-            player.currentMediaItem?.mediaId == mediaId
+            player.currentMediaItem?.mediaId == mediaId &&
+            !streamResolver.isResolving
 
     private fun recoverStalledTrack(mediaId: String) {
         if (mediaId.isBlank()) return
@@ -1031,9 +1065,10 @@ class PlaybackService : MediaSessionService() {
             return
         }
         // Force a fresh /get-stream resolution; the cached signed URL may have
-        // expired or been signed for the backend's IP.
+        // expired or been signed for the backend's IP. Keep already-downloaded
+        // cache spans so we never restart a slow stream from byte zero.
         cancelCrossfade()
-        invalidateStream(mediaId)
+        streamResolver.invalidate(mediaId)
         val song = queue.current()?.takeIf { it.videoId == mediaId } ?: return
         player.setMediaItem(buildMediaItem(song), player.currentPosition.coerceAtLeast(0L))
         player.prepare()
@@ -1061,37 +1096,42 @@ class PlaybackService : MediaSessionService() {
         startTransitionLoop()
     }
 
+    /** WebM/Opus often reports TIME_UNSET; catalog duration keeps timing accurate. */
+    private fun currentDurationMs(): Long =
+        player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+            ?: queue.current()?.durationSec?.takeIf { it > 0 }?.times(1_000L)
+            ?: 0L
+
     private fun startTransitionLoop() {
         transitionJob?.cancel()
         preloadedNextFor = null
         transitionJob = serviceScope.launch {
             // Apple Music-style overlapping crossfade:
-            // 1) pre-resolve the next song's /get-stream URL soon after playback
-            //    starts (tiny JSON, no audio bytes competing with the stream);
-            // 2) near the end, prepare a second ExoPlayer with the next song
-            //    (paused, muted) so its audio buffers into the shared cache;
+            // 1) resolve the next song's /get-stream URL right after playback
+            //    starts (the backend can take up to ~55 s, and signed URLs have
+            //    a 45 s in-memory TTL, so refresh periodically while waiting);
+            // 2) 45 s before the end, prepare a second ExoPlayer with the next
+            //    song (paused, muted) so its audio buffers into the shared cache;
             // 3) ~6 s before the current song ends, start the second player
             //    and cross-fade both volumes. The current song keeps playing
             //    all the way to its natural end — never cut or skipped.
-            var urlResolved = false
+            var lastUrlPrefetchAtMs = 0L
             while (isActive) {
                 delay(1_000L)
                 if (!player.isPlaying) continue
-                // WebM/Opus often reports TIME_UNSET; fall back to catalog duration.
-                val durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
-                    ?: queue.current()?.durationSec?.takeIf { it > 0 }?.times(1_000L)
-                    ?: 0L
+                val durationMs = currentDurationMs()
                 val positionMs = player.currentPosition.coerceAtLeast(0L)
                 val remainingMs = if (durationMs > 0L) durationMs - positionMs else Long.MAX_VALUE
-                if (!urlResolved && positionMs >= PREFETCH_URL_DELAY_MS) {
-                    urlResolved = true
+                if (positionMs - lastUrlPrefetchAtMs >= PREFETCH_URL_DELAY_MS &&
+                    (lastUrlPrefetchAtMs == 0L || remainingMs <= PREFETCH_WINDOW_MS + 30_000L)
+                ) {
+                    lastUrlPrefetchAtMs = positionMs
                     prefetchNextUrl()
                 }
                 val currentId = queue.current()?.videoId
                 if (preloadedNextFor != currentId && remainingMs <= PREFETCH_WINDOW_MS) {
                     preloadedNextFor = currentId
-                    val canCrossfade = player.duration != C.TIME_UNSET &&
-                        player.duration > CROSSFADE_MS + 5_000L &&
+                    val canCrossfade = durationMs > CROSSFADE_MS + 5_000L &&
                         queue.repeat != QueueManager.RepeatMode.ONE
                     if (!canCrossfade || !preloadCrossfadeCandidate()) appendNextMediaItem()
                 }
@@ -1151,7 +1191,9 @@ class PlaybackService : MediaSessionService() {
         crossfadeActive = false
         crossfadeTarget = null
         crossfadeCandidate = null
-        if (wasActive && ::player.isInitialized) player.setVolume(crossfadeBaseVolume)
+        if (wasActive && ::player.isInitialized) {
+            player.setVolume(crossfadeBaseVolume * focusVolumeScale)
+        }
         crossfadePlayer?.let { secondary ->
             secondary.pause()
             secondary.setVolume(0f)
@@ -1162,8 +1204,8 @@ class PlaybackService : MediaSessionService() {
     private fun startCrossfade() {
         val next = crossfadeCandidate ?: return
         val secondary = crossfadePlayer ?: return
-        val exactDuration = player.duration
-        if (crossfadeActive || exactDuration == C.TIME_UNSET || exactDuration <= 0L) {
+        val exactDuration = currentDurationMs()
+        if (crossfadeActive || exactDuration <= CROSSFADE_MS) {
             cancelCrossfade()
             appendNextMediaItem()
             return
@@ -1201,8 +1243,8 @@ class PlaybackService : MediaSessionService() {
             ) {
                 val progress = ((player.currentPosition - fadeStartPosition).toFloat() / fadeSpan)
                     .coerceIn(0f, 1f)
-                player.setVolume(crossfadeBaseVolume * (1f - progress))
-                secondary.setVolume(crossfadeBaseVolume * progress)
+                player.setVolume(crossfadeBaseVolume * focusVolumeScale * (1f - progress))
+                secondary.setVolume(crossfadeBaseVolume * focusVolumeScale * progress)
                 if (progress >= 1f) break
                 delay(CROSSFADE_STEP_MS)
             }
@@ -1250,7 +1292,7 @@ class PlaybackService : MediaSessionService() {
         crossfadeCandidate = null
 
         val swapped = runCatching {
-            secondary.setVolume(baseVolume)
+            secondary.setVolume(baseVolume * focusVolumeScale)
             session?.setPlayer(secondary)
             true
         }.getOrDefault(false)
@@ -1261,10 +1303,8 @@ class PlaybackService : MediaSessionService() {
             oldPlayer.pause()
             oldPlayer.setVolume(0f)
             oldPlayer.clearMediaItems()
-            if (player.playbackState == Player.STATE_ENDED) {
-                player.seekTo(0)
-                playWithFocus()
-            }
+            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+            if (!player.isPlaying) playWithFocus()
             reassertForeground()
         } else {
             // Rare fallback if the session swap is rejected: resume the old
@@ -1272,7 +1312,7 @@ class PlaybackService : MediaSessionService() {
             cancelCrossfade()
             oldPlayer.setMediaItem(buildMediaItem(next), nextPosition)
             oldPlayer.prepare()
-            oldPlayer.setVolume(baseVolume)
+            oldPlayer.setVolume(baseVolume * focusVolumeScale)
             playWithFocus()
         }
 
@@ -1306,7 +1346,7 @@ class PlaybackService : MediaSessionService() {
         cancelCrossfade()
         autoLowFallbackFor = videoId
         autoRetryCount = 0
-        invalidateStream(videoId)
+        streamResolver.invalidate(videoId)
         val song = queue.current()?.takeIf { it.videoId == videoId } ?: return
         player.setMediaItem(buildMediaItem(song), player.currentPosition.coerceAtLeast(0L))
         player.prepare()

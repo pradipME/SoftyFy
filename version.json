@@ -1,6 +1,6 @@
 {
-  "versionCode": 12,
-  "versionName": "0.12.0-native",
-  "notes": "Lock-screen next-song buffering fixed: MediaSession now swaps directly onto the already-playing, pre-buffered overlapping player instead of reloading the stream, so track changes on the lock screen stay continuous. Search typing fixed (spaces and cursor preserved) and the keypad hides on tap/scroll.",
+  "versionCode": 14,
+  "versionName": "0.14.0-native",
+  "notes": "Lock-screen buffering fixed at the root: next track URL is resolved early (backend /get-stream can take ~55s), next song audio is pre-buffered 45s before the end, crossfade no longer depends on player.duration being known, system lock-screen Next/Previous now route through the pre-buffered queue, audio-focus churn no longer cancels preloading, and buffering watchdogs no longer re-trigger or wipe cache while a stream is resolving. Also removed the 'Your home mix is ready' banner and smoothed downward swipes.",
   "apkUrl": "https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk"
 }

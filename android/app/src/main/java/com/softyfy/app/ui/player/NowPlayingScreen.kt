@@ -1,5 +1,9 @@
 package com.softyfy.app.ui.player
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -77,8 +81,31 @@ fun NowPlayingScreen(
     val density = LocalDensity.current
     val collapseThresholdPx = with(density) { 90.dp.toPx() }
     val trackSwipeThresholdPx = with(density) { 68.dp.toPx() }
-    val collapseOffsetY = remember { mutableFloatStateOf(0f) }
-    val trackOffsetX = remember { mutableFloatStateOf(0f) }
+    // Direct state follows the finger 1:1 with zero lag; on release an
+    // Animatable springs the sheet back (or glides it away) smoothly instead
+    // of snapping abruptly.
+    val collapsing = remember { mutableStateOf(false) }
+    val collapseDragY = remember { mutableFloatStateOf(0f) }
+    val collapseReleaseY = remember { Animatable(0f) }
+    val trackDragging = remember { mutableStateOf(false) }
+    val trackDragX = remember { mutableFloatStateOf(0f) }
+    val trackReleaseX = remember { Animatable(0f) }
+
+    fun settleTrackOffset() {
+        trackDragging.value = false
+        scope.launch {
+            trackReleaseX.snapTo(trackDragX.floatValue)
+            trackReleaseX.animateTo(
+                0f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+            )
+            trackDragX.floatValue = 0f
+        }
+    }
+
     // Horizontal swipe on the artwork/title skips tracks; the seek Slider and
     // control buttons are outside this modifier so they never conflict.
     val horizontalTrackSwipe = Modifier.pointerInput(controller, trackSwipeThresholdPx) {
@@ -88,15 +115,16 @@ fun NowPlayingScreen(
             onDragStart = {
                 totalDx = 0f
                 fired = false
+                trackDragging.value = true
             },
             onHorizontalDrag = { change, dragAmount ->
                 if (fired) return@detectHorizontalDragGestures
                 totalDx += dragAmount
-                trackOffsetX.floatValue = (trackOffsetX.floatValue + dragAmount).coerceIn(-56f, 56f)
+                trackDragX.floatValue = (trackDragX.floatValue + dragAmount).coerceIn(-56f, 56f)
                 change.consume()
             },
             onDragEnd = {
-                trackOffsetX.floatValue = 0f
+                settleTrackOffset()
                 if (!fired && totalDx <= -trackSwipeThresholdPx) {
                     fired = true
                     controller?.playNextTrack()
@@ -105,7 +133,7 @@ fun NowPlayingScreen(
                     controller?.playPreviousTrack()
                 }
             },
-            onDragCancel = { trackOffsetX.floatValue = 0f },
+            onDragCancel = { settleTrackOffset() },
         )
     }
 
@@ -129,6 +157,7 @@ fun NowPlayingScreen(
                     onDragStart = {
                         downward = 0f
                         upward = 0f
+                        collapsing.value = true
                     },
                     onVerticalDrag = { change, dragAmount ->
                         if (dragAmount > 0f) {
@@ -138,14 +167,45 @@ fun NowPlayingScreen(
                             upward += -dragAmount
                             if (upward > 8f) downward = 0f
                         }
-                        collapseOffsetY.floatValue = downward.coerceIn(0f, 140f)
+                        collapseDragY.floatValue = downward.coerceIn(0f, 180f)
                         change.consume()
                     },
                     onDragEnd = {
-                        collapseOffsetY.floatValue = 0f
-                        if (downward >= collapseThresholdPx) onCollapse()
+                        collapsing.value = false
+                        if (downward >= collapseThresholdPx) {
+                            scope.launch {
+                                collapseReleaseY.snapTo(collapseDragY.floatValue)
+                                collapseReleaseY.animateTo(260f, animationSpec = tween(160))
+                                onCollapse()
+                            }
+                        } else {
+                            scope.launch {
+                                collapseReleaseY.snapTo(collapseDragY.floatValue)
+                                collapseReleaseY.animateTo(
+                                    0f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium,
+                                    ),
+                                )
+                                collapseDragY.floatValue = 0f
+                            }
+                        }
                     },
-                    onDragCancel = { collapseOffsetY.floatValue = 0f },
+                    onDragCancel = {
+                        collapsing.value = false
+                        scope.launch {
+                            collapseReleaseY.snapTo(collapseDragY.floatValue)
+                            collapseReleaseY.animateTo(
+                                0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMedium,
+                                ),
+                            )
+                            collapseDragY.floatValue = 0f
+                        }
+                    },
                 )
             },
     ) {
@@ -154,7 +214,11 @@ fun NowPlayingScreen(
                 .fillMaxSize()
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
-                .graphicsLayer { translationY = collapseOffsetY.floatValue * 0.25f },
+                .graphicsLayer {
+                    val offset = if (collapsing.value) collapseDragY.floatValue else collapseReleaseY.value
+                    translationY = offset * 0.28f
+                    alpha = 1f - (offset / 520f).coerceIn(0f, 0.28f)
+                },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
@@ -213,7 +277,8 @@ fun NowPlayingScreen(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.graphicsLayer {
-                        translationX = trackOffsetX.floatValue * 0.45f
+                        val offset = if (trackDragging.value) trackDragX.floatValue else trackReleaseX.value
+                        translationX = offset * 0.45f
                     },
                 ) {
                     Box(
@@ -243,7 +308,10 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .weight(1f)
                         .then(horizontalTrackSwipe)
-                        .graphicsLayer { translationX = trackOffsetX.floatValue * 0.35f },
+                        .graphicsLayer {
+                            val offset = if (trackDragging.value) trackDragX.floatValue else trackReleaseX.value
+                            translationX = offset * 0.35f
+                        },
                 ) {
                     Text(
                         text = ui.title.ifBlank { "Nothing playing" },
