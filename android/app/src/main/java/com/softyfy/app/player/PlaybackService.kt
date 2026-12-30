@@ -131,6 +131,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var cache: SimpleCache
     private lateinit var cacheDataSourceFactory: CacheDataSource.Factory
     private lateinit var streamResolver: StreamResolver
+    private val haptics = HapticsController()
     private var session: MediaSession? = null
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -209,6 +210,9 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         }
+        serviceScope.launch {
+            prefs.musicHapticsEnabled.collect(haptics::setEnabled)
+        }
 
         val httpFactory = DefaultHttpDataSource.Factory()
             .setDefaultRequestProperties(
@@ -254,6 +258,7 @@ class PlaybackService : MediaSessionService() {
         )
 
         player = createExoPlayer()
+        haptics.attach(player.audioSessionId)
 
         session = MediaSession.Builder(this, player)
             .setId(PLAYBACK_SESSION_ID)
@@ -317,6 +322,7 @@ class PlaybackService : MediaSessionService() {
                     AudioAttributes.Builder()
                         .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                         .setUsage(C.USAGE_MEDIA)
+                        .setHapticChannelsMuted(false)
                         .build(),
                     false, // audio focus managed by focusPolicy (duck instead of pausing on lock screen)
                 )
@@ -331,6 +337,10 @@ class PlaybackService : MediaSessionService() {
      */
     private fun playerListener(exo: ExoPlayer): Player.Listener = object : Player.Listener {
         private fun isActive(): Boolean = ::player.isInitialized && player === exo
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            if (isActive()) haptics.attach(audioSessionId)
+        }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (!isActive() || mediaItem == null || !::queue.isInitialized) return
@@ -614,6 +624,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         persistPlayback()
+        haptics.release()
         focusRetryJob?.cancel()
         runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
         transitionJob?.cancel()
@@ -1299,6 +1310,7 @@ class PlaybackService : MediaSessionService() {
 
         if (swapped) {
             player = secondary
+            haptics.attach(player.audioSessionId)
             crossfadePlayer = oldPlayer
             oldPlayer.pause()
             oldPlayer.setVolume(0f)

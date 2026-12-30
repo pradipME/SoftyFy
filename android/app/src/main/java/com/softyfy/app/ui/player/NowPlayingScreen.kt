@@ -28,6 +28,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,6 +57,7 @@ import androidx.media3.session.MediaController
 import com.softyfy.app.R
 import com.softyfy.app.data.local.PrefsDataStore
 import com.softyfy.app.data.local.StreamingQuality
+import com.softyfy.app.player.HapticsController
 import com.softyfy.app.ui.components.CoverImage
 import com.softyfy.app.ui.components.PwaIcon
 import com.softyfy.app.ui.theme.SoftyFyColors
@@ -77,6 +79,8 @@ fun NowPlayingScreen(
     val prefs = remember { PrefsDataStore(context) }
     val scope = rememberCoroutineScope()
     val quality = remember { mutableStateOf(StreamingQuality.AUTO) }
+    val hapticsEnabled = remember { mutableStateOf(false) }
+    val hapticsSupported = remember { HapticsController.isSupported() }
     val showOptions = remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val collapseThresholdPx = with(density) { 90.dp.toPx() }
@@ -139,6 +143,9 @@ fun NowPlayingScreen(
 
     LaunchedEffect(Unit) {
         prefs.streamingQuality.collect { quality.value = it }
+    }
+    LaunchedEffect(Unit) {
+        prefs.musicHapticsEnabled.collect { hapticsEnabled.value = it }
     }
 
     Box(
@@ -541,6 +548,28 @@ fun NowPlayingScreen(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                 )
+                if (hapticsSupported) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SoftyFyColors.SurfaceAlt)
+                            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Music Haptics", color = SoftyFyColors.Fg, fontSize = 13.sp)
+                            Text("Vibration follows the music", color = SoftyFyColors.Muted, fontSize = 10.sp)
+                        }
+                        Switch(
+                            checked = hapticsEnabled.value,
+                            onCheckedChange = { enabled ->
+                                hapticsEnabled.value = enabled
+                                scope.launch { prefs.setMusicHapticsEnabled(enabled) }
+                            },
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

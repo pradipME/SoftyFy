@@ -40,6 +40,7 @@ class PrefsDataStore(private val context: Context) {
         private val MEMBER_ID = stringPreferencesKey("member_id")
         private val PREFER_LOW = booleanPreferencesKey("prefer_low_quality")
         private val STREAMING_QUALITY = stringPreferencesKey("streaming_quality")
+        private val MUSIC_HAPTICS = booleanPreferencesKey("music_haptics")
         private val FAVORITES = stringPreferencesKey("favorite_songs")
         private val HISTORY = stringPreferencesKey("history_songs")
         private val LAST_PLAYBACK = stringPreferencesKey("last_playback")
@@ -59,6 +60,9 @@ class PrefsDataStore(private val context: Context) {
             preferences[STREAMING_QUALITY]?.let { runCatching { StreamingQuality.valueOf(it) }.getOrNull() }
                 ?: if (preferences[PREFER_LOW] == true) StreamingQuality.LOW else StreamingQuality.AUTO
         }
+
+    val musicHapticsEnabled: Flow<Boolean> = context.dataStore.data
+        .map { it[MUSIC_HAPTICS] ?: false }
 
     val favoriteSongs: Flow<List<Song>> = context.dataStore.data
         .map { preferences ->
@@ -106,6 +110,10 @@ class PrefsDataStore(private val context: Context) {
             it[STREAMING_QUALITY] = value.name
             it[PREFER_LOW] = value == StreamingQuality.LOW
         }
+    }
+
+    suspend fun setMusicHapticsEnabled(value: Boolean) {
+        context.dataStore.edit { it[MUSIC_HAPTICS] = value }
     }
 
     suspend fun toggleFavorite(song: Song) {
