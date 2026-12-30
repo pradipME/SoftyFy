@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -31,9 +32,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,24 +113,19 @@ fun SearchScreen(
     val repository = remember { MusicRepository() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val prefs = remember(context) { context.getSharedPreferences("softyfy_search", android.content.Context.MODE_PRIVATE) }
 
-    val query = remember { mutableStateOf("") }
+    val query = remember { mutableStateOf(TextFieldValue("")) }
     val results = remember { mutableStateOf<SearchAllDto?>(null) }
     val error = remember { mutableStateOf<String?>(null) }
     val loading = remember { mutableStateOf(false) }
     val requestGeneration = remember { mutableStateOf(0) }
     val recent = remember { mutableStateOf(prefs.getString("recent", "").orEmpty().split("\n").filter { it.isNotBlank() }.take(8)) }
 
-    fun performSearch(term: String, rememberTerm: Boolean = false) {
+    fun performSearch(term: String) {
         val clean = term.trim()
         if (clean.isBlank()) return
-        if (rememberTerm) {
-            recent.value = (listOf(clean) + recent.value.filterNot { it.equals(clean, true) }).take(8)
-            prefs.edit().putString("recent", recent.value.joinToString("\n")).apply()
-        }
-        query.value = clean
-        if (term.isBlank()) return
         val generation = ++requestGeneration.value
         scope.launch {
             loading.value = true
@@ -134,49 +137,90 @@ fun SearchScreen(
         }
     }
 
-    LaunchedEffect(query.value) {
-        val term = query.value.trim()
+    // Typing never rewrites the text field: trimming query.value (or replacing
+    // it with a String on every debounce) deletes trailing spaces and resets the
+    // cursor to the start, which made letters appear backwards.
+    LaunchedEffect(query.value.text) {
+        val generationAtStart = requestGeneration.value
+        val term = query.value.text.trim()
         if (term.isBlank()) {
+            requestGeneration.value++
             results.value = null
             error.value = null
             loading.value = false
         } else {
             delay(220)
-            performSearch(term)
+            if (generationAtStart == requestGeneration.value && query.value.text.trim() == term) {
+                performSearch(term)
+            }
         }
+    }
+
+    fun selectTerm(term: String) {
+        val clean = term.trim()
+        if (clean.isBlank()) return
+        keyboardController?.hide()
+        // Invalidate any pending live-search debounce before setting the field.
+        requestGeneration.value++
+        query.value = TextFieldValue(clean, TextRange(clean.length))
+        recent.value = (listOf(clean) + recent.value.filterNot { it.equals(clean, true) }).take(8)
+        prefs.edit().putString("recent", recent.value.joinToString("\n")).apply()
+        performSearch(clean)
     }
 
     fun playQueue(queue: List<Song>, index: Int) {
         val controller = controllerState.value ?: return
         if (queue.isEmpty()) return
+        keyboardController?.hide()
         val safe = index.coerceIn(queue.indices)
         controller.playSong(queue[safe], queue, safe, recommendationQueue = false)
+    }
+
+    val openDetailAndHide: (DetailTarget) -> Unit = { target ->
+        keyboardController?.hide()
+        onOpenDetail(target)
+    }
+    val hideKeyboardOnScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    keyboardController?.hide()
+                }
+                return Offset.Zero
+            }
+        }
     }
 
     val songs = results.value?.songs?.map(Song::from).orEmpty()
     val artistCards = results.value?.artists?.mapNotNull(::artistCard).orEmpty()
     val albumCards = results.value?.albums?.mapNotNull(::albumCard).orEmpty()
     val playlistCards = results.value?.playlists?.mapNotNull(::playlistCard).orEmpty()
-    val hasQuery = query.value.trim().isNotEmpty()
+    val hasQuery = query.value.text.trim().isNotEmpty()
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(SoftyFyColors.Base)
-            .padding(horizontal = 15.dp, vertical = 4.dp),
+            .padding(horizontal = 15.dp, vertical = 4.dp)
+            .nestedScroll(hideKeyboardOnScroll)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { keyboardController?.hide() },
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
             MetroSearchField(
                 value = query.value,
-                onValueChange = {
-                    query.value = it
-                },
+                onValueChange = { query.value = it },
                 placeholder = "Songs, artists, lyrics...",
-                onSubmit = { performSearch(query.value, rememberTerm = true) },
+                onSubmit = { selectTerm(query.value.text) },
                 onClear = {
-                    query.value = ""
+                    requestGeneration.value++
+                    query.value = TextFieldValue("")
+                    results.value = null
                     error.value = null
+                    loading.value = false
                 },
             )
         }
@@ -188,6 +232,7 @@ fun SearchScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("RECENT SEARCHES", color = SoftyFyColors.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             Text("Clear", color = SoftyFyColors.Accent, fontSize = 11.sp, modifier = Modifier.clickable {
+                                keyboardController?.hide()
                                 recent.value = emptyList()
                                 prefs.edit().remove("recent").apply()
                             }.padding(8.dp))
@@ -195,7 +240,7 @@ fun SearchScreen(
                         recent.value.take(5).forEach { term ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                    .clickable { performSearch(term, rememberTerm = true) }.padding(horizontal = 8.dp, vertical = 10.dp),
+                                    .clickable { selectTerm(term) }.padding(horizontal = 8.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 PwaIcon(R.drawable.ic_history, tint = SoftyFyColors.Muted, size = 17.dp)
@@ -233,9 +278,7 @@ fun SearchScreen(
                                 MetroMoodCard(
                                     mood = mood,
                                     modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        performSearch(mood.query, rememberTerm = true)
-                                    },
+                                    onClick = { selectTerm(mood.query) },
                                 )
                             }
                         }
@@ -251,7 +294,7 @@ fun SearchScreen(
                         Text("SUGGESTIONS", color = SoftyFyColors.Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                         suggestions.forEach { suggestion ->
                             Row(
-                                modifier = Modifier.fillMaxWidth().clickable { performSearch(suggestion, rememberTerm = true) }
+                                modifier = Modifier.fillMaxWidth().clickable { selectTerm(suggestion) }
                                     .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -313,13 +356,13 @@ fun SearchScreen(
                 }
             }
             if (artistCards.isNotEmpty()) {
-                item { HorizontalMediaRow("Artists", artistCards, onOpenDetail) }
+                item { HorizontalMediaRow("Artists", artistCards, openDetailAndHide) }
             }
             if (albumCards.isNotEmpty()) {
-                item { HorizontalMediaRow("Albums", albumCards, onOpenDetail) }
+                item { HorizontalMediaRow("Albums", albumCards, openDetailAndHide) }
             }
             if (playlistCards.isNotEmpty()) {
-                item { HorizontalMediaRow("Playlists", playlistCards, onOpenDetail) }
+                item { HorizontalMediaRow("Playlists", playlistCards, openDetailAndHide) }
             }
         }
         item { Spacer(modifier = Modifier.height(8.dp)) }

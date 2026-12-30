@@ -100,7 +100,9 @@ class PlaybackService : MediaSessionService() {
         private const val CACHE_SIZE_BYTES = 300L * 1024L * 1024L
         private const val PREFETCH_WINDOW_MS = 30_000L
         private const val PREFETCH_URL_DELAY_MS = 8_000L
-        private const val EARLY_HANDOFF_MS = 2_000L
+        private const val CROSSFADE_MS = 6_000L
+        private const val CROSSFADE_STEP_MS = 100L
+        private const val CROSSFADE_READY_TIMEOUT_MS = 2_500L
         private const val HIGH_QUALITY_BUFFER_FALLBACK_MS = 3_500L
         private const val STALL_RECOVERY_MS = 7_000L
         private const val MAX_STALL_RECOVERIES = 2
@@ -122,7 +124,7 @@ class PlaybackService : MediaSessionService() {
 
     private lateinit var prefs: PrefsDataStore
     private lateinit var queue: QueueManager
-    private lateinit var player: Player
+    private lateinit var player: ExoPlayer
     private lateinit var cache: SimpleCache
     private lateinit var cacheDataSourceFactory: CacheDataSource.Factory
     private lateinit var streamResolver: StreamResolver
@@ -154,7 +156,12 @@ class PlaybackService : MediaSessionService() {
     private var autoLowFallbackFor: String? = null
     private var transitionJob: Job? = null
     private var preloadedNextFor: String? = null
-    private var earlyHandoffDone = false
+    private var crossfadeJob: Job? = null
+    private var crossfadePlayer: ExoPlayer? = null
+    private var crossfadeCandidate: Song? = null
+    private var crossfadeTarget: Song? = null
+    private var crossfadeBaseVolume = 1f
+    private var crossfadeActive = false
     private var bufferingFallbackJob: Job? = null
     private var stallRecoveryJob: Job? = null
     private var lastStallMediaId: String? = null
@@ -241,83 +248,7 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
-            // DefaultLoadControl waits for ~50 s of audio before starting and
-            // ~5 s after a stall. On weak mobile data that reads as endless
-            // buffering. Start after ~1 s of audio and keep a lean 12-45 s window.
-            .setLoadControl(
-                DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(12_000, 45_000, 1_000, 1_500)
-                    .setPrioritizeTimeOverSizeThresholds(true)
-                    .build(),
-            )
-            .build()
-            .apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                        .setUsage(C.USAGE_MEDIA)
-                        .build(),
-                    false, // audio focus managed by focusPolicy (duck instead of pausing on lock screen)
-                )
-                setWakeMode(C.WAKE_MODE_NETWORK)
-                setHandleAudioBecomingNoisy(true)
-
-                addListener(object : Player.Listener {
-                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                        if (mediaItem == null || !::queue.isInitialized) return
-                        val current = queue.current() ?: return
-                        // resolveAndPlay()/recoverStalledTrack() move the queue
-                        // before setting the item; only preloaded transitions
-                        // (natural end or early handoff) advance the queue here.
-                        if (mediaItem.mediaId == current.videoId) return
-                        val newIndex = queue.snapshot().indexOfFirst { it.videoId == mediaItem.mediaId }
-                        if (newIndex < 0 || newIndex == queue.currentIndex) return
-                        queue.moveTo(newIndex)
-                        onTrackAdvanced()
-                    }
-
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        if (playbackState == Player.STATE_ENDED) playNext()
-                        if (playbackState == Player.STATE_BUFFERING) {
-                            cancelBufferingWatchdogs()
-                            val bufferingMediaId = currentMediaItem?.mediaId.orEmpty()
-                            // Slow/high-bitrate stream: switch to the low variant quickly.
-                            bufferingFallbackJob = serviceScope.launch {
-                                delay(HIGH_QUALITY_BUFFER_FALLBACK_MS)
-                                if (stillBuffering(bufferingMediaId) && streamingQuality == StreamingQuality.AUTO) {
-                                    switchCurrentTrackToLow(bufferingMediaId)
-                                }
-                            }
-                            // Stalled stream (expired/IP-bound URL or dead CDN edge):
-                            // refresh the signed URL and restart at the same position.
-                            stallRecoveryJob = serviceScope.launch {
-                                delay(STALL_RECOVERY_MS)
-                                if (stillBuffering(bufferingMediaId)) recoverStalledTrack(bufferingMediaId)
-                            }
-                        } else {
-                            cancelBufferingWatchdogs()
-                        }
-                    }
-
-                    override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        if (isPlaying) {
-                            cancelBufferingWatchdogs()
-                            lastStallMediaId = null
-                            stallRecoveryCount = 0
-                            lastErrorMediaId = null
-                            autoRetryCount = 0
-                            unavailableTrackSkips = 0
-                            startTransitionLoop()
-                        }
-                    }
-
-                    override fun onPlayerError(error: PlaybackException) {
-                        handlePlayerError(error)
-                    }
-                })
-            }
+        player = createExoPlayer()
 
         session = MediaSession.Builder(this, player)
             .setId(PLAYBACK_SESSION_ID)
@@ -355,6 +286,105 @@ class PlaybackService : MediaSessionService() {
             queue.setModes(savedShuffle, savedRepeat)
             syncQueueModes()
             restorePlaybackIfNeeded()
+        }
+    }
+
+    /**
+     * Both crossfade players share the same cache, wake lock and audio policy so
+     * either one can take over as the session player without reloading the
+     * stream (critical when the screen is locked and the network is constrained).
+     */
+    private fun createExoPlayer(): ExoPlayer =
+        ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
+            // DefaultLoadControl waits for ~50 s of audio before starting and
+            // ~5 s after a stall. On weak mobile data that reads as endless
+            // buffering. Start after ~1 s of audio and keep a lean 12-45 s window.
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(12_000, 45_000, 1_000, 1_500)
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build(),
+            )
+            .build()
+            .apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                        .setUsage(C.USAGE_MEDIA)
+                        .build(),
+                    false, // audio focus managed by focusPolicy (duck instead of pausing on lock screen)
+                )
+                setWakeMode(C.WAKE_MODE_NETWORK)
+                setHandleAudioBecomingNoisy(true)
+                addListener(playerListener(this))
+            }
+
+    /**
+     * Listener events from the inactive spare player must never cancel the
+     * active player's buffering watchdogs or advance the queue.
+     */
+    private fun playerListener(exo: ExoPlayer): Player.Listener = object : Player.Listener {
+        private fun isActive(): Boolean = ::player.isInitialized && player === exo
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (!isActive() || mediaItem == null || !::queue.isInitialized) return
+            val current = queue.current() ?: return
+            // resolveAndPlay()/recoverStalledTrack() move the queue before
+            // setting the item; only preloaded transitions advance it here.
+            if (mediaItem.mediaId == current.videoId) return
+            val newIndex = queue.snapshot().indexOfFirst { it.videoId == mediaItem.mediaId }
+            if (newIndex < 0 || newIndex == queue.currentIndex) return
+            queue.moveTo(newIndex)
+            onTrackAdvanced()
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (!isActive()) return
+            if (playbackState == Player.STATE_ENDED) {
+                // During a crossfade the next song is already audible on the
+                // spare player; finish at the exact natural end of this song.
+                if (crossfadeActive) finishCrossfade() else playNext()
+            }
+            if (playbackState == Player.STATE_BUFFERING) {
+                cancelBufferingWatchdogs()
+                if (crossfadeActive) return
+                val bufferingMediaId = exo.currentMediaItem?.mediaId.orEmpty()
+                // Slow/high-bitrate stream: switch to the low variant quickly.
+                bufferingFallbackJob = serviceScope.launch {
+                    delay(HIGH_QUALITY_BUFFER_FALLBACK_MS)
+                    if (stillBuffering(bufferingMediaId) && streamingQuality == StreamingQuality.AUTO) {
+                        switchCurrentTrackToLow(bufferingMediaId)
+                    }
+                }
+                // Stalled stream (expired/IP-bound URL or dead CDN edge):
+                // refresh the signed URL and restart at the same position.
+                stallRecoveryJob = serviceScope.launch {
+                    delay(STALL_RECOVERY_MS)
+                    if (stillBuffering(bufferingMediaId)) recoverStalledTrack(bufferingMediaId)
+                }
+            } else {
+                cancelBufferingWatchdogs()
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (!isActive() || !isPlaying) return
+            cancelBufferingWatchdogs()
+            lastStallMediaId = null
+            stallRecoveryCount = 0
+            lastErrorMediaId = null
+            autoRetryCount = 0
+            unavailableTrackSkips = 0
+            startTransitionLoop()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            if (isActive()) {
+                handlePlayerError(error)
+            } else if (crossfadePlayer === exo) {
+                cancelCrossfade()
+            }
         }
     }
 
@@ -461,6 +491,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun togglePlayFromNotification() {
         if (player.isPlaying) {
+            cancelCrossfade()
             applyFocusAction(focusPolicy.onUserPauseKeepFocus())
             player.pause()
         } else {
@@ -485,6 +516,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun pauseWithFocusAbandon() {
+        cancelCrossfade()
         applyFocusAction(focusPolicy.onUserPauseKeepFocus())
         if (player.isPlaying) player.pause()
     }
@@ -513,6 +545,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun applyFocusAction(action: AudioFocusPolicy.Action) {
+        if (action != AudioFocusPolicy.Action.NONE) cancelCrossfade()
         when (action) {
             AudioFocusPolicy.Action.NONE -> Unit
             AudioFocusPolicy.Action.REQUEST_FOCUS -> {
@@ -563,6 +596,9 @@ class PlaybackService : MediaSessionService() {
         focusRetryJob?.cancel()
         runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
         transitionJob?.cancel()
+        crossfadeJob?.cancel()
+        crossfadePlayer?.release()
+        crossfadePlayer = null
         serviceScope.cancel()
         if (::cache.isInitialized) cache.release()
         if (::streamResolver.isInitialized) streamResolver.clear()
@@ -635,6 +671,7 @@ class PlaybackService : MediaSessionService() {
             // a song the user still wants to hear.
             if (playerCommand == Player.COMMAND_PLAY_PAUSE) {
                 if (player.isPlaying) {
+                    cancelCrossfade()
                     applyFocusAction(focusPolicy.onUserPauseKeepFocus())
                 } else {
                     player.currentMediaItem?.mediaId?.let { mediaId ->
@@ -678,6 +715,7 @@ class PlaybackService : MediaSessionService() {
                 }
 
                 COMMAND_TOGGLE_SHUFFLE -> {
+                    cancelCrossfade()
                     queue.toggleShuffle()
                     // Discard the old preloaded next track so the new order wins.
                     if (player.mediaItemCount > 1) player.removeMediaItems(1, player.mediaItemCount)
@@ -686,7 +724,10 @@ class PlaybackService : MediaSessionService() {
                 }
 
                 COMMAND_CYCLE_REPEAT -> {
+                    cancelCrossfade()
                     queue.cycleRepeat()
+                    if (player.mediaItemCount > 1) player.removeMediaItems(1, player.mediaItemCount)
+                    preloadedNextFor = null
                     syncQueueModes()
                 }
 
@@ -723,6 +764,7 @@ class PlaybackService : MediaSessionService() {
                 }
 
                 COMMAND_MOVE_QUEUE -> {
+                    cancelCrossfade()
                     queue.move(
                         from = args.getInt(EXTRA_FROM_INDEX, -1),
                         to = args.getInt(EXTRA_TO_INDEX, -1),
@@ -810,12 +852,12 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun resolveAndPlay(song: Song) {
+        cancelCrossfade()
         selectionGeneration += 1
         val generation = selectionGeneration
         selectionResolveJob?.cancel()
         transitionJob?.cancel()
         preloadedNextFor = null
-        earlyHandoffDone = false
         lastErrorMediaId = null
         PendingPlayerSelection.song = song
         autoLowFallbackFor = null
@@ -889,6 +931,7 @@ class PlaybackService : MediaSessionService() {
         }
         // Changing repeat ONE -> OFF/ALL may make a preloaded next track valid.
         if (repeatNow == QueueManager.RepeatMode.ONE) {
+            cancelCrossfade()
             if (player.mediaItemCount > 1) player.removeMediaItems(1, player.mediaItemCount)
         } else {
             appendNextMediaItem()
@@ -898,6 +941,27 @@ class PlaybackService : MediaSessionService() {
     private var radioPendingFor: String? = null
 
     private fun playNext(userInitiated: Boolean = false) {
+        // If the overlapping song is already audible (including from a
+        // lock-screen Next tap), swap onto it instead of resolving and
+        // re-buffering the same track from scratch.
+        if (crossfadeActive && crossfadeTarget != null) {
+            finishCrossfade()
+            return
+        }
+        // Explicit Next from the lock screen during the pre-buffer window:
+        // reuse the already-buffered candidate instead of resolving again.
+        if (userInitiated && !crossfadeActive && crossfadeCandidate != null) {
+            val secondary = crossfadePlayer
+            if (secondary != null && secondary.playbackState == Player.STATE_READY) {
+                crossfadeTarget = crossfadeCandidate
+                crossfadeBaseVolume = player.volume
+                secondary.setVolume(crossfadeBaseVolume)
+                secondary.seekTo(0)
+                secondary.play()
+                finishCrossfade()
+                return
+            }
+        }
         val index = queue.nextIndex(userInitiated)
         if (index != null) {
             queue.moveTo(index)
@@ -930,6 +994,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun playPrevious() {
         if (player.currentPosition > 3_000L) {
+            cancelCrossfade()
             player.seekTo(0)
             return
         }
@@ -967,6 +1032,7 @@ class PlaybackService : MediaSessionService() {
         }
         // Force a fresh /get-stream resolution; the cached signed URL may have
         // expired or been signed for the backend's IP.
+        cancelCrossfade()
         invalidateStream(mediaId)
         val song = queue.current()?.takeIf { it.videoId == mediaId } ?: return
         player.setMediaItem(buildMediaItem(song), player.currentPosition.coerceAtLeast(0L))
@@ -977,8 +1043,8 @@ class PlaybackService : MediaSessionService() {
 
     private fun onTrackAdvanced() {
         transitionJob?.cancel()
+        cancelCrossfade()
         preloadedNextFor = null
-        earlyHandoffDone = false
         PendingPlayerSelection.song = null
         lastErrorMediaId = null
         autoLowFallbackFor = null
@@ -998,17 +1064,15 @@ class PlaybackService : MediaSessionService() {
     private fun startTransitionLoop() {
         transitionJob?.cancel()
         preloadedNextFor = null
-        earlyHandoffDone = false
         transitionJob = serviceScope.launch {
-            // Apple Music-like seamless transitions:
+            // Apple Music-style overlapping crossfade:
             // 1) pre-resolve the next song's /get-stream URL soon after playback
             //    starts (tiny JSON, no audio bytes competing with the stream);
-            // 2) append the next MediaItem to ExoPlayer's timeline near the end
-            //    so its load control buffers the next audio ahead of time using
-            //    the same SimpleCache key;
-            // 3) hand off ~2 s before the current track ends, with a short
-            //    volume dip, so the next song starts without a buffer spinner.
-            // Eager 24 MB downloads at track start starved mobile streams.
+            // 2) near the end, prepare a second ExoPlayer with the next song
+            //    (paused, muted) so its audio buffers into the shared cache;
+            // 3) ~6 s before the current song ends, start the second player
+            //    and cross-fade both volumes. The current song keeps playing
+            //    all the way to its natural end — never cut or skipped.
             var urlResolved = false
             while (isActive) {
                 delay(1_000L)
@@ -1026,18 +1090,16 @@ class PlaybackService : MediaSessionService() {
                 val currentId = queue.current()?.videoId
                 if (preloadedNextFor != currentId && remainingMs <= PREFETCH_WINDOW_MS) {
                     preloadedNextFor = currentId
-                    appendNextMediaItem()
+                    val canCrossfade = player.duration != C.TIME_UNSET &&
+                        player.duration > CROSSFADE_MS + 5_000L &&
+                        queue.repeat != QueueManager.RepeatMode.ONE
+                    if (!canCrossfade || !preloadCrossfadeCandidate()) appendNextMediaItem()
                 }
-                // Repeat ONE must play the full song; let natural end replay it.
-                // Only hand off early on a real player-reported duration so an
-                // inaccurate catalog duration can never cut a song short.
-                val exactDurationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-                if (!earlyHandoffDone && queue.repeat != QueueManager.RepeatMode.ONE &&
-                    exactDurationMs > 15_000L && exactDurationMs - positionMs <= EARLY_HANDOFF_MS &&
-                    player.currentMediaItemIndex == 0 && player.mediaItemCount > 1
+                // Repeat ONE plays the full song and replays it at natural end.
+                if (crossfadeCandidate != null && queue.repeat != QueueManager.RepeatMode.ONE &&
+                    remainingMs <= CROSSFADE_MS && !crossfadeActive
                 ) {
-                    earlyHandoffDone = true
-                    handoffToNext()
+                    startCrossfade()
                     break
                 }
             }
@@ -1047,21 +1109,177 @@ class PlaybackService : MediaSessionService() {
     private fun appendNextMediaItem() {
         if (!::player.isInitialized || player.currentMediaItem == null) return
         if (player.mediaItemCount > 1 || queue.repeat == QueueManager.RepeatMode.ONE) return
+        // A crossfade candidate owns the next song; appending it to the primary
+        // timeline would make ExoPlayer transition before STATE_ENDED and cut the
+        // current song instead of overlapping to its natural end.
+        if (crossfadeCandidate != null || crossfadeActive) return
         val nextIndex = queue.nextPreloadIndex() ?: return
         val nextSong = queue.snapshot().getOrNull(nextIndex) ?: return
         if (nextSong.videoId == queue.current()?.videoId) return
         player.addMediaItem(buildMediaItem(nextSong))
     }
 
-    private suspend fun handoffToNext() {
-        val volume = player.volume
-        for (step in 1..3) {
-            player.setVolume(volume * (1f - step / 4f))
-            delay(50L)
+    private fun ensureCrossfadePlayer(): ExoPlayer {
+        crossfadePlayer?.let { return it }
+        val secondary = createExoPlayer().apply { volume = 0f }
+        crossfadePlayer = secondary
+        return secondary
+    }
+
+    /** Prepares the next song on the secondary player so it is buffered before the overlap. */
+    private fun preloadCrossfadeCandidate(): Boolean {
+        val next = nextQueueSong() ?: return false
+        if (next.videoId == queue.current()?.videoId) return false
+        if (crossfadeCandidate?.videoId == next.videoId && crossfadePlayer != null) return true
+        cancelCrossfade()
+        // Primary must have only the current item so it reports STATE_ENDED at
+        // the exact natural end of the song (no automatic timeline transition).
+        if (player.mediaItemCount > 1) player.removeMediaItems(1, player.mediaItemCount)
+        val secondary = ensureCrossfadePlayer()
+        crossfadeCandidate = next
+        secondary.setMediaItem(buildMediaItem(next))
+        secondary.prepare()
+        secondary.volume = 0f
+        secondary.playWhenReady = false
+        return true
+    }
+
+    private fun cancelCrossfade() {
+        val wasActive = crossfadeActive
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        crossfadeActive = false
+        crossfadeTarget = null
+        crossfadeCandidate = null
+        if (wasActive && ::player.isInitialized) player.setVolume(crossfadeBaseVolume)
+        crossfadePlayer?.let { secondary ->
+            secondary.pause()
+            secondary.setVolume(0f)
+            secondary.clearMediaItems()
         }
-        // onMediaItemTransition advances the queue and starts the next loop.
-        player.seekToNext()
-        player.setVolume(volume)
+    }
+
+    private fun startCrossfade() {
+        val next = crossfadeCandidate ?: return
+        val secondary = crossfadePlayer ?: return
+        val exactDuration = player.duration
+        if (crossfadeActive || exactDuration == C.TIME_UNSET || exactDuration <= 0L) {
+            cancelCrossfade()
+            appendNextMediaItem()
+            return
+        }
+        crossfadeActive = true
+        crossfadeTarget = next
+        crossfadeBaseVolume = player.volume
+        secondary.setVolume(0f)
+        secondary.play()
+        crossfadeJob = serviceScope.launch {
+            var waited = 0L
+            while (isActive && crossfadeActive &&
+                secondary.playbackState == Player.STATE_BUFFERING &&
+                waited < CROSSFADE_READY_TIMEOUT_MS
+            ) {
+                delay(100L)
+                waited += 100L
+            }
+            if (!isActive || !crossfadeActive) return@launch
+            // If the next song is not ready, keep the current song playing to
+            // its natural end; never cut it for an unready crossfade.
+            if (secondary.playbackState != Player.STATE_READY &&
+                secondary.playbackState != Player.STATE_ENDED
+            ) {
+                cancelCrossfade()
+                appendNextMediaItem()
+                return@launch
+            }
+            // Drive the fade from playback position (not wall clock) so volume
+            // reaches 0/1 at the exact natural end of the current song.
+            val fadeStartPosition = player.currentPosition.coerceAtLeast(0L)
+            val fadeSpan = (exactDuration - fadeStartPosition).coerceIn(1_000L, CROSSFADE_MS)
+            while (isActive && crossfadeActive && player.isPlaying &&
+                (secondary.isPlaying || secondary.playbackState == Player.STATE_ENDED)
+            ) {
+                val progress = ((player.currentPosition - fadeStartPosition).toFloat() / fadeSpan)
+                    .coerceIn(0f, 1f)
+                player.setVolume(crossfadeBaseVolume * (1f - progress))
+                secondary.setVolume(crossfadeBaseVolume * progress)
+                if (progress >= 1f) break
+                delay(CROSSFADE_STEP_MS)
+            }
+            if (isActive && crossfadeActive) {
+                val remaining = exactDuration - player.currentPosition
+                if (remaining <= 250L &&
+                    (secondary.isPlaying || secondary.playbackState == Player.STATE_ENDED)
+                ) {
+                    finishCrossfade()
+                } else if (secondary.playbackState != Player.STATE_READY &&
+                    secondary.playbackState != Player.STATE_ENDED
+                ) {
+                    // Secondary stalled mid-overlap: keep current audible and
+                    // fall back to native timeline preloading.
+                    cancelCrossfade()
+                    appendNextMediaItem()
+                }
+            }
+        }
+    }
+
+    /**
+     * Hands the MediaSession to the already-playing overlapping song without
+     * reloading its MediaItem. On the lock screen, a fresh /get-stream +
+     * prepare() at track change was showing endless buffering; swapping the
+     * session to the buffered player keeps audio continuous instead.
+     */
+    private fun finishCrossfade() {
+        val next = crossfadeTarget ?: return
+        val secondary = crossfadePlayer ?: run { cancelCrossfade(); return }
+        if (secondary.playbackState != Player.STATE_READY &&
+            secondary.playbackState != Player.STATE_ENDED
+        ) {
+            cancelCrossfade()
+            playNext()
+            return
+        }
+        val oldPlayer = player
+        val nextPosition = secondary.currentPosition.coerceAtLeast(0L)
+        val baseVolume = crossfadeBaseVolume
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        crossfadeActive = false
+        crossfadeTarget = null
+        crossfadeCandidate = null
+
+        val swapped = runCatching {
+            secondary.setVolume(baseVolume)
+            session?.setPlayer(secondary)
+            true
+        }.getOrDefault(false)
+
+        if (swapped) {
+            player = secondary
+            crossfadePlayer = oldPlayer
+            oldPlayer.pause()
+            oldPlayer.setVolume(0f)
+            oldPlayer.clearMediaItems()
+            if (player.playbackState == Player.STATE_ENDED) {
+                player.seekTo(0)
+                playWithFocus()
+            }
+            reassertForeground()
+        } else {
+            // Rare fallback if the session swap is rejected: resume the old
+            // player from the secondary's position instead of losing audio.
+            cancelCrossfade()
+            oldPlayer.setMediaItem(buildMediaItem(next), nextPosition)
+            oldPlayer.prepare()
+            oldPlayer.setVolume(baseVolume)
+            playWithFocus()
+        }
+
+        val nextIndex = queue.snapshot().indexOfFirst { it.videoId == next.videoId }
+        if (nextIndex >= 0) queue.moveTo(nextIndex)
+        cancelBufferingWatchdogs()
+        onTrackAdvanced()
     }
 
     private fun nextQueueSong(): Song? {
@@ -1085,6 +1303,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun switchCurrentTrackToLow(videoId: String) {
         if (videoId.isBlank() || streamingQuality != StreamingQuality.AUTO || autoLowFallbackFor == videoId) return
+        cancelCrossfade()
         autoLowFallbackFor = videoId
         autoRetryCount = 0
         invalidateStream(videoId)
@@ -1165,6 +1384,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun handlePlayerError(error: PlaybackException) {
+        cancelCrossfade()
         val mediaId = player.currentMediaItem?.mediaId ?: return
         // High streams can fail as parser/container errors as well as network
         // errors. Auto must try the low variant for either kind of failure.

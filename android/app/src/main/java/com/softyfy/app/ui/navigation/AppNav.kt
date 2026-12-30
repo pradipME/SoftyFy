@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -79,6 +80,7 @@ private val BOTTOM_TABS = listOf(
 @Composable
 fun AppNav(nowPlayingRequest: Int = 0) {
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val controllerState = rememberMediaController()
     val playerUi = rememberPlayerUi(controllerState)
     val roomVm: RoomViewModel = viewModel()
@@ -116,6 +118,7 @@ fun AppNav(nowPlayingRequest: Int = 0) {
     }
 
     fun openTab(screen: Int) {
+        keyboardController?.hide()
         selectedTab.value = screen
         detail.value = null
     }

@@ -1,6 +1,6 @@
 {
-  "versionCode": 11,
-  "versionName": "0.11.0-native",
-  "notes": "Fixed Shuffle/Repeat buttons and album looping (repeat all, repeat one, shuffle with saved modes); Apple Music-like early next-song handoff with next track preloaded and buffered. Now Playing swipe down to MiniPlayer and swipe left/right for next/previous song. Home loads songs progressively in ~2-4s.",
+  "versionCode": 12,
+  "versionName": "0.12.0-native",
+  "notes": "Lock-screen next-song buffering fixed: MediaSession now swaps directly onto the already-playing, pre-buffered overlapping player instead of reloading the stream, so track changes on the lock screen stay continuous. Search typing fixed (spaces and cursor preserved) and the keypad hides on tap/scroll.",
   "apkUrl": "https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk"
 }

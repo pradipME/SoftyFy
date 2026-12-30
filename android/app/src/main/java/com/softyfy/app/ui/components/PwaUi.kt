@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,6 +41,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -291,8 +295,8 @@ fun MetroSurface(
 /** Metro search field matching .sonic-search-box (mobile) */
 @Composable
 fun MetroSearchField(
-    value: String,
-    onValueChange: (String) -> Unit,
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
     placeholder: String = "Songs, artists, lyrics...",
     onSubmit: () -> Unit = {},
     onClear: () -> Unit = {},
@@ -319,17 +323,23 @@ fun MetroSearchField(
             singleLine = true,
             textStyle = TextStyle(color = SoftyFyColors.Fg, fontSize = 16.sp),
             cursorBrush = SolidColor(SoftyFyColors.Accent),
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Search,
+            ),
+            keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
             modifier = Modifier.weight(1f),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) {
+                    if (value.text.isEmpty()) {
                         Text(placeholder, color = Color(0xFF53605A), fontSize = 14.sp)
                     }
                     inner()
                 }
             },
         )
-        if (value.isNotEmpty()) {
+        if (value.text.isNotEmpty()) {
             Box(
                 modifier = Modifier
                     .size(40.dp)
