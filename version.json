@@ -1,6 +1,6 @@
 ﻿{
-  "versionCode": 16,
-  "versionName": "0.16.0-native",
-  "notes": "Music Haptics is now always visible in Playback options. Uses true audio-coupled haptics when supported, with an audio-reactive vibration fallback on devices without HapticGenerator support (best effort; depends on device).",
+  "versionCode": 17,
+  "versionName": "0.17.0-native",
+  "notes": "Improved fallback Music Haptics to pulse on audio onsets instead of constant vibration on devices without HapticGenerator support. Music Haptics remains visible in Playback options.",
   "apkUrl": "https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk"
 }

@@ -9,6 +9,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import androidx.media3.common.C
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Best-effort music haptics.
@@ -19,6 +21,7 @@ import androidx.media3.common.C
  * Fallback path: audio-reactive vibration driven by decoded PCM energy reported
  * by [PlaybackHapticAudioProcessor]. This uses playback audio only (no mic) and
  * is used only when HapticGenerator is unavailable but a vibrator exists.
+ * It detects energy onsets (beats/transients) instead of pulsing continuously.
  * Failures never interrupt audio playback.
  */
 class HapticsController(context: Context) {
@@ -38,13 +41,14 @@ class HapticsController(context: Context) {
 
     // Fallback state (playback-thread writes level, vibration throttled by time).
     @Volatile private var lastPulseAtMs = 0L
-    @Volatile private var smoothed = 0f
+    @Volatile private var avgLevel = 0f
 
     companion object {
         private const val TAG = "SoftyFyHaptics"
-        private const val MIN_PULSE_INTERVAL_MS = 70L
-        private const val MIN_LEVEL = 0.035f
-        private const val PULSE_MS = 28L
+        private const val MIN_PULSE_INTERVAL_MS = 110L
+        private const val MIN_LEVEL = 0.03f
+        private const val MIN_ONSET = 0.012f
+        private const val PULSE_MS = 24L
 
         fun isAudioCoupledSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             try {
@@ -106,16 +110,21 @@ class HapticsController(context: Context) {
         if (!enabled || !playing) return
         if (mode() != HapticsPolicy.Mode.AUDIO_REACTIVE_FALLBACK) return
         val level = rms.coerceIn(0f, 1f)
-        // Smooth to avoid chatter, but keep onset responsiveness.
-        smoothed = (smoothed * 0.65f) + (level * 0.35f)
-        val effective = kotlin.math.max(level, smoothed)
-        if (effective < MIN_LEVEL) return
+        val prevAvg = avgLevel
+        // Slow baseline follows overall loudness; onset is a sudden rise above it.
+        avgLevel = (prevAvg * 0.92f) + (level * 0.08f)
+
+        val onset = level - prevAvg
+        val dynamicThreshold = max(MIN_LEVEL, prevAvg * 1.30f)
+        if (level < dynamicThreshold || onset < MIN_ONSET) return
 
         val now = SystemClock.uptimeMillis()
         if (now - lastPulseAtMs < MIN_PULSE_INTERVAL_MS) return
         lastPulseAtMs = now
 
-        val amplitude = kotlin.math.min(255, (40 + (effective * 215f).toInt()).coerceAtLeast(1))
+        // Stronger hits => stronger pulse. Keep range safe for common phone motors.
+        val strength = ((onset / 0.18f) + ((level - dynamicThreshold) / 0.25f)).coerceIn(0f, 1f)
+        val amplitude = min(255, (70 + (strength * 170f).toInt()))
         pulse(amplitude)
     }
 
@@ -168,7 +177,7 @@ class HapticsController(context: Context) {
             vibrator?.cancel()
         } catch (_: RuntimeException) {
         }
-        smoothed = 0f
+        avgLevel = 0f
     }
 
     private fun releaseGenerator() {
