@@ -68,7 +68,7 @@ class StreamResolverTest {
         val second = Thread { assertEquals("high", resolver.resolvedUrl("video-1")) }
         first.start()
         assertTrue(started.await(5, TimeUnit.SECONDS))
-        assertTrue(resolver.isResolving)
+        assertTrue(resolver.isResolving("video-1"))
         second.start()
         Thread.sleep(50)
         release.countDown()
@@ -76,6 +76,6 @@ class StreamResolverTest {
         second.join(5_000)
 
         assertEquals(1, attempts)
-        assertFalse(resolver.isResolving)
+        assertFalse(resolver.isResolving("video-1"))
     }
 }

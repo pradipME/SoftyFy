@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SoftyFy - End-to-End App Spec</title>
+  <style>
+    :root { --ink:#17212b; --muted:#4b5b6b; --line:#d7e0ea; --bg:#f6f8fb; --card:#ffffff; --accent:#0f766e; --code:#f1f5f9; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: var(--ink); background: var(--bg); line-height: 1.45; font-size: 11.5px; }
+    .page { max-width: 980px; margin: 0 auto; padding: 28px 28px 40px; }
+    h1 { margin: 0 0 6px; font-size: 28px; color: #0b3b3a; }
+    h2 { margin: 22px 0 8px; font-size: 16px; color: #0b3b3a; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+    h3 { margin: 14px 0 6px; font-size: 13px; color: #123; }
+    p { margin: 6px 0; }
+    ul, ol { margin: 6px 0 8px 20px; padding: 0; }
+    li { margin: 3px 0; }
+    .muted { color: var(--muted); }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 10px 0; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    code, pre { font-family: Consolas, "Courier New", monospace; font-size: 10.5px; }
+    pre { background: var(--code); border: 1px solid #dbe5ef; padding: 10px; border-radius: 8px; overflow-wrap: break-word; white-space: pre-wrap; margin: 8px 0; }
+    table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 10.8px; }
+    th, td { border: 1px solid var(--line); padding: 6px 7px; vertical-align: top; text-align: left; }
+    th { background: #eef5f4; }
+    .tag { display: inline-block; padding: 1px 7px; border-radius: 999px; background: #e7f5f2; color: #0f766e; font-size: 10px; margin-right: 4px; }
+    .warn { background: #fff8e8; border: 1px solid #f2dfae; }
+    .small { font-size: 10.5px; }
+    .page-break { page-break-before: always; }
+    @media print { body { background: white; } .page { max-width: none; padding: 10px 10px; } .card { break-inside: avoid; } }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <h1>SoftyFy — End-to-End App Spec</h1>
+    <p class="muted">Purpose: complete implementation/deployment spec so another AI/developer can recreate the same app in its current state. Date of snapshot: 2026-12-19. Repo: <code>https://github.com/pradipME/SoftyFy.git</code> (branch <code>main</code>).</p>
+
+    <div class="card">
+      <strong>What SoftyFy is</strong>
+      <p>A mobile-first Spotify-style music web app (PWA) for personal use. It plays audio from YouTube Music (via backend yt-dlp/ytmusicapi) and also supports local/static song entries. No user login, no database. It includes a listening-room (together) feature for 2 people to sync playback, a Now Playing full-screen sheet, queue, search, discover/charts/artist/album/playlist pages, and PWA install/update support.</p>
+      <p><span class="tag">Frontend</span> React + TypeScript + Vite + Tailwind v4 + React Router (hash) + Framer Motion.<br/>
+      <span class="tag">Backend</span> Python Flask + ytmusicapi + yt-dlp + flask-cors (gunicorn in requirements).<br/>
+      <span class="tag">Edge</span> Cloudflare Worker + KV (free) as stable API/cache layer.<br/>
+      <span class="tag">Tunnel</span> Cloudflare TryCloudflare quick tunnel from Termux phone to local Flask backend.<br/>
+      <span class="tag">Hosting</span> Frontend static build on Render Static Site; backend runs on an Android phone in Termux (home Wi-Fi).</p>
+    </div>
+
+    <h2>1. Repository Structure (actual)</h2>
+    <pre>C:\Projects\SoftyFy
+├── .git/ .github/ .idea/
+├── backend/
+│   ├── main.py                 # Flask API + room state + yt-dlp/ytmusicapi
+│   └── requirements.txt        # ytmusicapi, yt-dlp, flask, flask-cors, gunicorn
+├── cloudflare-worker/
+│   ├── search-cache.worker.js  # Worker: CORS, /__set_origin, cache GET search only, proxy others
+│   ├── start-tunnel.sh         # Starts cloudflared tunnel and pushes new trycloudflare origin to Worker
+│   └── README.md               # Worker/KV/Termux setup
+├── frontend/
+│   ├── public/                 # audio/, covers/, favicon.svg, PWA assets
+│   ├── src/
+│   │   ├── App.tsx             # Providers + HashRouter + routes
+│   │   ├── config/api.ts       # VITE_API_BASE, endpoint names, buildUrl()
+│   │   ├── services/ytMusicApi.ts      # search/stream/details/radio/artist/album/playlist/charts/categories
+│   │   ├── services/listeningRooms.ts  # room API client
+│   │   ├── context/PlayerContext.tsx   # main player state/orchestration
+│   │   ├── context/playerReducer.ts    # queue/position/repeat/shuffle/status reducer
+│   │   ├── context/ListeningRoomContext.tsx # room create/join/poll/sync publish
+│   │   ├── context/roomSync.ts         # pure room sync helpers + tests
+│   │   ├── hooks/useAudioPlayer.ts     # single HTMLAudio element, load/recover/background behavior
+│   │   ├── components/ (layout/player/song/ui/pwa/debug/...)
+│   │   ├── pages/ (Home, Search, Library, Together, ytmusic/*)
+│   │   ├── types/song.ts
+│   │   └── index.css
+│   ├── package.json
+│   └── vite.config.* / tsconfig* / sw config (PWA)
+├── reports/ (generated reports/assets)
+├── README.md
+├── SoftyFy-*.html/pdf (report artifacts)
+└── _fix_*.py / _append_*.py (one-off local helper scripts; not app runtime)</pre>
+
+    <div class="card warn small"><strong>Security note:</strong> a local scratch file <code>httpssoftyfy-search.newapple10300.w.txt</code> exists in workspace and contains the Worker URL/token used during setup. Do NOT commit or publish it. In this spec secrets are redacted as placeholders.</div>
+
+    <h2>2. Frontend (exact behavior)</h2>
+    <h3>2.1 Entry / routing</h3>
+    <ul>
+      <li><code>frontend/src/App.tsx</code>: wraps app in <code>MotionConfig reducedMotion="user"</code>, shows <code>SplashScreen</code> until done, then <code>HashRouter</code> with <code>PlayerProvider</code> and <code>ListeningRoomProvider</code>.</li>
+      <li>Routes inside <code>AppShell</code>: <code>/</code> Home, <code>/search</code>, <code>/library</code>, <code>/together</code>, <code>/discover</code>, <code>/discover/artist/:browseId</code>, <code>/discover/album/:browseId</code>, <code>/discover/playlist/:browseId</code>, <code>/discover/charts</code>, <code>/discover/browse</code>, <code>/discover/browse/:params</code>, fallback to <code>/</code>.</li>
+      <li>Hash routing is used so static hosting needs no SPA rewrite rule.</li>
+      <li>Global components: <code>DebugOverlay</code>, <code>InstallPrompt</code>, <code>PwaUpdater</code>.</li>
+    </ul>
+
+    <h3>2.2 API config</h3>
+    <pre>// frontend/src/config/api.ts
+API_BASE = import.meta.env.VITE_API_BASE || defaultBase
+defaultBase:
+  - non-localhost browser host => http://&lt;hostname&gt;:5000
+  - localhost => http://localhost:5000
+buildUrl(endpoint, params) => new URL(`${API_BASE}${endpoint}`) + query params</pre>
+    <ul>
+      <li>Production frontend uses <code>VITE_API_BASE</code> pointing to stable Cloudflare Worker URL (no trailing slash).</li>
+      <li>Current production value: <code>https://softyfy-search.newapple10300.workers.dev</code>.</li>
+    </ul>
+
+    <h3>2.3 Song model</h3>
+    <pre>interface Song {
+  id: string; title: string; artist: string; album?: string;
+  durationSec: number;
+  audioSrc: string;      // local path or resolved stream URL
+  audioSrcLQ?: string;   // low-bitrate variant
+  coverSrc: string;
+  library: string;
+  videoId?: string;      // YouTube video id
+  source?: 'local' | 'youtube';
+}</pre>
+
+    <h3>2.4 YT Music service (<code>frontend/src/services/ytMusicApi.ts</code>)</h3>
+    <ul>
+      <li>Maps backend YT song to frontend Song with <code>id = `yt:${videoId}`</code>, <code>source='youtube'</code>, empty <code>audioSrc</code> initially.</li>
+      <li><code>searchSongs(q, limit)</code> -> <code>GET /search?q=&limit=</code>.</li>
+      <li><code>getStreamVariants(videoId)</code> -> <code>GET /get-stream?id=</code> returns <code>{high, low}</code>.</li>
+      <li><code>getSongDetails(videoId)</code> -> <code>GET /song-details?id=</code>.</li>
+      <li>Also supports artist/album/playlist/charts/categories/new-releases/radio/search-all endpoints.</li>
+      <li>Requests include <code>ngrok-skip-browser-warning: true</code> and <code>credentials: 'omit'</code>.</li>
+    </ul>
+
+    <h3>2.5 Player architecture</h3>
+    <ul>
+      <li><code>PlayerProvider</code> owns global player state via <code>playerReducer</code> and one shared <code>useAudioPlayer</code> (single HTMLAudioElement). Playback survives navigation.</li>
+      <li>Queue modes: sequential / recommendations. For recommendations it resets queue to current and fetches radio recommendations (<code>getRadio</code>) to append.</li>
+      <li>Playback states: idle/loading/playing/paused/error (reducer). <code>playbackIntent</code> is true when playing or loading with autoplay intent.</li>
+      <li>On play of unresolved YouTube song, PlayerContext resolves stream variants via backend (<code>getStreamVariantsWithRetry</code>, retries with 450/1100ms delays), caches resolved stream URLs ~15 min / until signed URL expiry.</li>
+      <li>Audio candidate selection uses <code>pickAudioSource</code> + <code>buildAudioCandidates</code> + remembered working source (<code>localStorage</code>).</li>
+      <li>Preloads next song (hidden audio element) after delay; on slow connections warms earlier. Uses Cache API/service worker cache awareness.</li>
+      <li>Supports seek, volume/mute, shuffle, repeat, next/previous, keyboard shortcuts, Media Session metadata/actions/position state.</li>
+      <li>Visibility recovery: when page becomes visible, recovers missed ended event or resumes paused-by-browser playback only when expected playing/intent says it should be playing.</li>
+    </ul>
+
+    <h3>2.6 Important player fixes in current code</h3>
+    <ul>
+      <li><strong>Stall/end handling:</strong> watchdog for waiting/stalled; end-of-song dedupe; ignores spurious pause during new source load; handles near-end parked audio.</li>
+      <li><strong>Background/lock-screen resume (latest):</strong> <code>useAudioPlayer.ts</code> tracks <code>shouldResumeRef</code> (play intent independent of React state), ignores browser auto-pause when user did not pause and document is hidden, schedules hidden resume retries (<code>scheduleHiddenResume</code>) and retries on visibility/focus/pageshow via PlayerContext. Manual pause clears intent.</li>
+      <li><strong>Known limitation:</strong> true page reload/PWA discard or OS hard audio suspension cannot be resumed by JS state. Web PWA background playback is best-effort on mobile browsers.</li>
+      <li><strong>UI tweak:</strong> Now Playing art column moved slightly lower on mobile (<code>.sonic-now-art-column { margin: 18px 0 0; }</code> in responsive rule, commit <code>df4f2fe</code>).</li>
+    </ul>
+
+    <h3>2.7 Listening Room (Together) behavior</h3>
+    <ul>
+      <li>Backend stores in-memory rooms (max 2 members, 5-digit code, TTL 6h). Endpoints: POST /rooms, POST /rooms/:code/join, GET/DELETE /rooms/:code, POST /rooms/:code/playback.</li>
+      <li>Frontend <code>ListeningRoomContext</code> polls room every ~2.5s (<code>ROOM_POLL_MS</code>), applies remote playback, publishes local playback changes.</li>
+      <li>Playback payload contains track, queue, position, playing, updatedAt/version (server), actorId.</li>
+      <li>Sync rules (<code>roomSync.ts</code>): apply only newer version; do not reapply own actor's change except initial sync; ignore remote echo by track+play-intent+position tolerance; force queue when queue IDs differ so joiner can move next/prev in same room queue; no host heartbeat re-publish loop.</li>
+      <li>Room player UI is in <code>TogetherPage</code> / room components (uses PlayerContext + ListeningRoomContext).</li>
+    </ul>
+
+    <h3>2.8 PWA</h3>
+    <ul>
+      <li><code>vite-plugin-pwa</code> with service worker (<code>src/sw.ts</code>), manifest, install prompt, updater component.</li>
+      <li>Build generates <code>dist/sw.js</code> and precache manifest; app shell precached. Audio/covers cached at runtime by SW strategy (as implemented in SW; keep existing SW behavior when rebuilding).</li>
+      <li>Static-host friendly. Install as PWA from browser menu.</li>
+    </ul>
+
+    <h2>3. Backend (Flask) — <code>backend/main.py</code></h2>
+    <h3>3.1 Runtime</h3>
+    <ul>
+      <li>Flask app with CORS <code>*</code>, allows <code>Content-Type, ngrok-skip-browser-warning</code>.</li>
+      <li>Uses <code>YTMusic()</code> (no auth) and <code>yt_dlp</code>.</li>
+      <li>Runs: <code>python main.py</code> (or gunicorn). Default port 5000, binds <code>0.0.0.0</code>.</li>
+      <li>Health: <code>GET /health</code> returns <code>{"status":"ok","service":"SoftyFy YouTube Music Backend","version":"autoupdate-test-1"}</code> (version field currently present from auto-update test commit).</li>
+    </ul>
+
+    <h3>3.2 Main endpoints</h3>
+    <table>
+      <tr><th>Method</th><th>Path</th><th>Purpose</th></tr>
+      <tr><td>GET</td><td>/health</td><td>Health check.</td></tr>
+      <tr><td>GET</td><td>/search?q=&amp;limit=</td><td>YouTube Music song search; cached in-memory 5 min; returns songs list.</td></tr>
+      <tr><td>GET</td><td>/get-stream?id=</td><td>Uses yt-dlp to extract audio formats; returns high/low stream URLs + bitrate/format/title/duration.</td></tr>
+      <tr><td>GET</td><td>/song-details?id=</td><td>YTMusic details + yt-dlp stream URLs.</td></tr>
+      <tr><td>GET</td><td>/artist/&lt;browse_id&gt;</td><td>Artist details/songs/albums.</td></tr>
+      <tr><td>GET</td><td>/album/&lt;browse_id&gt;</td><td>Album details/tracks.</td></tr>
+      <tr><td>GET</td><td>/playlist/&lt;browse_id&gt;</td><td>Playlist details/tracks.</td></tr>
+      <tr><td>GET</td><td>/charts?country=</td><td>Charts.</td></tr>
+      <tr><td>GET</td><td>/categories</td><td>Mood/categories.</td></tr>
+      <tr><td>GET</td><td>/new-releases</td><td>New releases.</td></tr>
+      <tr><td>GET</td><td>/radio/&lt;video_id&gt;</td><td>Radio/up-next recommendations.</td></tr>
+      <tr><td>GET</td><td>/search-all?q=&amp;limit=</td><td>Combined songs/artists/albums/playlists search; cached.</td></tr>
+      <tr><td>POST</td><td>/rooms</td><td>Create 2-person room; body {memberId}.</td></tr>
+      <tr><td>POST</td><td>/rooms/&lt;code&gt;/join</td><td>Join room.</td></tr>
+      <tr><td>GET</td><td>/rooms/&lt;code&gt;?memberId=</td><td>Fetch room state.</td></tr>
+      <tr><td>DELETE</td><td>/rooms/&lt;code&gt;?memberId=</td><td>Leave/delete room behavior as implemented.</td></tr>
+      <tr><td>POST</td><td>/rooms/&lt;code&gt;/playback</td><td>Update playback state (track, queue, position, playing, actorId/memberId).</td></tr>
+    </table>
+
+    <h3>3.3 Stream selection</h3>
+    <ul>
+      <li><code>YDL_OPTS</code> uses <code>format: 'bestaudio/best'</code>, no playlist, quiet, no warnings, socket timeout.</li>
+      <li><code>_audio_stream_variants(formats)</code> picks best audio and a lower-bitrate variant (&lt;=96abr preferred) for slower connections.</li>
+      <li>Returns signed YouTube/Google media URLs; URLs expire, so frontend refreshes on error.</li>
+    </ul>
+
+    <h3>3.4 Room state model</h3>
+    <ul>
+      <li>In-memory <code>ROOMS</code> dict guarded by lock. Pruned by TTL.</li>
+      <li>Room fields: code, hostId, members[], playback, lastActivity.</li>
+      <li>Playback fields: track (Song-like), queue[], position, playing, updatedAt, version, actorId.</li>
+      <li>No persistence across backend restart; room is lost if backend process restarts.</li>
+    </ul>
+
+    <h2>4. Cloudflare Worker (stable public API)</h2>
+    <p>File: <code>cloudflare-worker/search-cache.worker.js</code></p>
+    <ul>
+      <li>Purpose: give frontend one stable HTTPS URL while backend origin is a changing TryCloudflare URL.</li>
+      <li>CORS: <code>Access-Control-Allow-Origin: *</code>, methods GET/POST/DELETE/OPTIONS, headers include <code>Content-Type, ngrok-skip-browser-warning</code>.</li>
+      <li><code>GET /__set_origin?token=&origin=https://...trycloudflare.com</code>: validates token against <code>env.SET_ORIGIN_TOKEN</code> and origin pattern, stores ORIGIN in KV (<code>SOFTYFY_KV</code>), increments GENERATION. Used by tunnel script.</li>
+      <li>For all other requests: forwards to current origin (from KV or env ORIGIN), strips host, sets ngrok-skip-browser-warning, forwards body for non-GET/HEAD.</li>
+      <li>Caches only <code>GET /search</code> and <code>GET /search-all</code> for 300s in cache <code>softyfy-search</code>, cache key includes <code>__sf_gen</code> so generation bump invalidates old entries. Adds <code>X-Softyfy-Cache: HIT/MISS</code>.</li>
+      <li>All non-search and non-GET API calls (including room POST/DELETE) pass through directly. This is required for rooms to work.</li>
+    </ul>
+    <div class="card small">
+      <strong>Worker/KV config</strong>
+      <table>
+        <tr><th>Type</th><th>Name</th><th>Value</th></tr>
+        <tr><td>Worker URL (stable)</td><td>WORKER_URL</td><td><code>https://softyfy-search.newapple10300.workers.dev</code></td></tr>
+        <tr><td>KV binding</td><td>SOFTYFY_KV</td><td>KV namespace (e.g. <code>softyfy-kv</code>)</td></tr>
+        <tr><td>Secret</td><td>SET_ORIGIN_TOKEN</td><td><code>&lt;REDACTED_RANDOM_SECRET&gt;</code> (same in Worker secret and Termux ~/.env)</td></tr>
+        <tr><td>Variable</td><td>ORIGIN</td><td>fallback current trycloudflare URL (optional once script runs)</td></tr>
+      </table>
+    </div>
+
+    <h2>5. Hosting / Deployment (how it is hosted)</h2>
+    <h3>5.1 Frontend hosting</h3>
+    <ul>
+      <li>Frontend is a static Vite build (<code>frontend/dist</code>). Deployed to <strong>Render Static Site</strong>.</li>
+      <li>Render env var: <code>VITE_API_BASE=https://softyfy-search.newapple10300.workers.dev</code> (no trailing slash).</li>
+      <li>Old Render service <code>https://softyfy.onrender.com/</code> is legacy and should be removed from Render dashboard (cannot be removed from code). Repo already has no <code>softyfy.onrender.com</code> source reference.</li>
+      <li>Because router uses hash routes, no rewrite rule needed.</li>
+    </ul>
+
+    <h3>5.2 Backend hosting (actual)</h3>
+    <ul>
+      <li>Backend runs on an <strong>Android phone</strong> using <strong>Termux</strong> (home, always-on charger + Wi-Fi).</li>
+      <li>Local backend URL on phone: <code>http://127.0.0.1:5000</code>.</li>
+      <li>Public access is provided by <strong>Cloudflare quick tunnel</strong> (<code>cloudflared tunnel --url http://127.0.0.1:5000</code>) which gives a temporary <code>https://&lt;random&gt;.trycloudflare.com</code> URL.</li>
+      <li><code>cloudflare-worker/start-tunnel.sh</code> captures the new trycloudflare URL from log and calls Worker <code>/__set_origin</code> with token so Worker forwards to the current tunnel. This keeps frontend API URL stable.</li>
+      <li>Cloudflare Worker URL is the stable API base used by frontend; it proxies to tunnel origin.</li>
+    </ul>
+
+    <h3>5.3 Where "friend/server" runs</h3>
+    <ul>
+      <li>No paid VPS. The "server phone" is a physical Android phone kept at home on charger/Wi-Fi. Termux runs Python backend and cloudflared.</li>
+      <li>Friend/users open the frontend web/PWA URL; frontend calls Worker URL; Worker forwards to phone tunnel; tunnel reaches Flask on phone.</li>
+      <li>Availability depends on phone power, Wi-Fi/router, Termux process, and tunnel. Boot/watchdog/auto-update scripts reduce downtime.</li>
+    </ul>
+
+    <h2>6. Termux Phone Setup (unattended, free)</h2>
+    <div class="card small warn"><strong>Operational assumptions:</strong> Repo at <code>~/SoftyFy</code>, backend at <code>~/SoftyFy/backend</code>, tunnel script at <code>~/SoftyFy/cloudflare-worker/start-tunnel.sh</code>. Phone remains on charger, Wi-Fi always on during sleep, battery optimization disabled for Termux and Termux:Boot.</div>
+    <h3>6.1 One-time packages</h3>
+    <pre>pkg update -y
+pkg upgrade -y
+pkg install -y git curl openssh cloudflared termux-services util-linux python
+pip install -r ~/SoftyFy/backend/requirements.txt
+termux-wake-lock</pre>
+
+    <h3>6.2 Secret env file (never commit)</h3>
+    <pre>cat > ~/.env <<'EOF'
+WORKER_URL=https://softyfy-search.newapple10300.workers.dev
+SET_ORIGIN_TOKEN=&lt;REDACTED_SAME_AS_WORKER_SECRET&gt;
+BACKEND_URL=http://127.0.0.1:5000
+BRANCH=main
+EOF
+chmod 600 ~/.env</pre>
+
+    <h3>6.3 Scripts to create on phone</h3>
+    <ul>
+      <li><code>~/softyfy/common.sh</code> — loads <code>~/.env</code>, defines log dir, <code>log</code>, <code>trim_log</code> (1MB -> keep last 512KB), <code>lock_run</code> (flock), <code>wait_internet</code>, <code>backend_up</code> (GET /health), <code>start_backend</code>, <code>stop_backend</code>, <code>start_tunnel</code> (runs start-tunnel.sh with env), <code>stop_tunnel</code>.</li>
+      <li><code>~/softyfy/watchdog.sh</code> — every 45s: if /health fails restart backend; if cloudflared missing restart tunnel. Uses lock.</li>
+      <li><code>~/softyfy/auto-update.sh</code> — every 60s: <code>git fetch origin main</code>; if remote differs, save previous commit, <code>git reset --hard origin/main</code>, <code>pip install -r backend/requirements.txt</code> if changed, restart backend only, health-check for ~20s; on failure rollback to previous commit and restart backend. Uses lock.</li>
+      <li><code>~/.termux/boot/start-softyfy.sh</code> — on boot: wake lock, start sshd, wait for internet, start backend, start tunnel, start watchdog and auto-update in background. Install/open Termux:Boot once.</li>
+    </ul>
+
+    <h3>6.4 Logs / checks</h3>
+    <pre>Logs: ~/softyfy-logs/{boot,backend,tunnel,cloudflared,watchdog,update}.log
+Health: curl -s http://127.0.0.1:5000/health
+Processes: pgrep -af "python .*main.py|cloudflared|watchdog.sh|auto-update.sh|sshd"
+Manual start: bash ~/.termux/boot/start-softyfy.sh</pre>
+
+    <h3>6.5 Remote access (safe)</h3>
+    <ul>
+      <li>Install Tailscale on phone and admin device (same tailnet).</li>
+      <li>In Termux: <code>passwd</code>, run <code>sshd</code> (port 8022). Add <code>pgrep -f sshd || sshd</code> in boot script.</li>
+      <li>Remote: <code>ssh -p 8022 &lt;termux-user&gt;@&lt;tailscale-ip&gt;</code>. Then inspect logs/health/restart manually if needed.</li>
+      <li>No public port forwarding needed.</li>
+    </ul>
+
+    <h2>7. Local Development / Run</h2>
+    <pre>Backend:
+  cd backend
+  python -m venv venv
+  .\venv\Scripts\python.exe -m pip install -r requirements.txt
+  .\venv\Scripts\python.exe main.py   # http://localhost:5000
+
+Frontend:
+  cd frontend
+  npm install
+  npm run dev -- --host 0.0.0.0 --port 5173
+  # local: http://localhost:5173
+  # same Wi-Fi phone test: http://&lt;PC-IP&gt;:5173 (dev server can reload on edits/HMR)
+
+Build:
+  npm run build
+  npm run preview</pre>
+
+    <h2>8. Rebuild / Recreate Checklist (for an AI)</h2>
+    <ol>
+      <li>Create repo with <code>frontend/</code> Vite React TS app and <code>backend/</code> Flask app.</li>
+      <li>Implement Song model and API config using <code>VITE_API_BASE</code>.</li>
+      <li>Implement backend endpoints listed above using <code>ytmusicapi</code> for metadata/search and <code>yt-dlp</code> for audio stream URLs (high/low variants). Add in-memory search cache and in-memory room store.</li>
+      <li>Implement frontend services (<code>ytMusicApi</code>, <code>listeningRooms</code>) and pages/routes listed above.</li>
+      <li>Implement PlayerContext + reducer + useAudioPlayer with one shared audio element, queue/repeat/shuffle, Media Session, preloading next track, stream URL refresh on error, background visibility recovery, and room sync integration.</li>
+      <li>Implement ListeningRoomContext with poll+publish and roomSync guards (actorId, echo tolerance, queue-id compare).</li>
+      <li>Style as mobile-first Spotify-like dark UI; include Now Playing sheet, mini player, bottom nav.</li>
+      <li>Add PWA manifest/service worker/install prompt/update prompt.</li>
+      <li>Deploy Worker from <code>cloudflare-worker/search-cache.worker.js</code>; create KV binding <code>SOFTYFY_KV</code>; set secret <code>SET_ORIGIN_TOKEN</code>.</li>
+      <li>Deploy frontend static site (Render) with <code>VITE_API_BASE=https://&lt;worker&gt;.workers.dev</code>.</li>
+      <li>Run backend on Termux phone; run cloudflared tunnel via <code>start-tunnel.sh</code> with WORKER_URL/SET_ORIGIN_TOKEN/BACKEND_URL.</li>
+      <li>Install watchdog/auto-update/boot scripts and Termux:Boot; configure Tailscale+sshd for remote access.</li>
+      <li>Validate: /health, search, stream play, next/prev, room join/sync, PWA install, lock-screen behavior (best effort on web).</li>
+    </ol>
+
+    <h2>9. Current State / Known Notes</h2>
+    <ul>
+      <li>Latest pushed commits at snapshot: <code>409a1dc</code>, <code>995b596</code>, <code>5fed2c6</code>, <code>cde04b8</code>, <code>df4f2fe</code>.</li>
+      <li>Worker code in repo includes non-GET pass-through and CORS fix for rooms; ensure deployed Worker matches repo file.</li>
+      <li>Room feature depends on backend running and Worker forwarding POST/DELETE correctly.</li>
+      <li>Auto-update on phone does <code>git reset --hard origin/main</code> (phone repo must not have manual local commits).</li>
+      <li>TryCloudflare URL changes on tunnel restart; start-tunnel script updates Worker origin automatically.</li>
+      <li>Web background playback on mobile is limited by browser/OS; PWA is better than normal tab but not equal to native app.</li>
+      <li>In-memory room/search cache are lost on backend restart.</li>
+      <li>Legacy <code>https://softyfy.onrender.com/</code> should be deleted from Render dashboard manually.</li>
+    </ul>
+
+    <h2>10. Key File Pointers</h2>
+    <table>
+      <tr><th>Area</th><th>Files</th></tr>
+      <tr><td>App entry/routes</td><td><code>frontend/src/App.tsx</code></td></tr>
+      <tr><td>API config</td><td><code>frontend/src/config/api.ts</code></td></tr>
+      <tr><td>Player state</td><td><code>frontend/src/context/PlayerContext.tsx</code>, <code>playerReducer.ts</code></td></tr>
+      <tr><td>Audio element</td><td><code>frontend/src/hooks/useAudioPlayer.ts</code></td></tr>
+      <tr><td>Room sync</td><td><code>frontend/src/context/ListeningRoomContext.tsx</code>, <code>frontend/src/context/roomSync.ts</code>, <code>frontend/src/services/listeningRooms.ts</code></td></tr>
+      <tr><td>YT API client</td><td><code>frontend/src/services/ytMusicApi.ts</code></td></tr>
+      <tr><td>Backend</td><td><code>backend/main.py</code>, <code>backend/requirements.txt</code></td></tr>
+      <tr><td>Worker/tunnel</td><td><code>cloudflare-worker/search-cache.worker.js</code>, <code>cloudflare-worker/start-tunnel.sh</code>, <code>cloudflare-worker/README.md</code></td></tr>
+      <tr><td>PWA</td><td><code>frontend/src/sw.ts</code>, <code>frontend/src/components/pwa/*</code>, <code>frontend/vite config</code></td></tr>
+    </table>
+
+    <p class="muted small">End of spec. This document is intentionally detailed for rebuild; secrets/tokens are redacted and should be supplied via environment/secret stores.</p>
+  </div>
+</body>
+</html>
