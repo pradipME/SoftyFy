@@ -1,6 +1,6 @@
-{
-  "versionCode": 15,
-  "versionName": "0.15.0-native",
-  "notes": "Added optional audio-coupled Music Haptics on supported Android 12+ phones. The setting is off by default and follows the active playback session.",
+﻿{
+  "versionCode": 16,
+  "versionName": "0.16.0-native",
+  "notes": "Music Haptics is now always visible in Playback options. Uses true audio-coupled haptics when supported, with an audio-reactive vibration fallback on devices without HapticGenerator support (best effort; depends on device).",
   "apkUrl": "https://github.com/pradipME/SoftyFy/releases/latest/download/SoftyFy-native.apk"
 }

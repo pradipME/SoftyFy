@@ -131,7 +131,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var cache: SimpleCache
     private lateinit var cacheDataSourceFactory: CacheDataSource.Factory
     private lateinit var streamResolver: StreamResolver
-    private val haptics = HapticsController()
+    private val haptics by lazy { HapticsController(applicationContext) }
     private var session: MediaSession? = null
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -304,8 +304,31 @@ class PlaybackService : MediaSessionService() {
      * either one can take over as the session player without reloading the
      * stream (critical when the screen is locked and the network is constrained).
      */
-    private fun createExoPlayer(): ExoPlayer =
-        ExoPlayer.Builder(this)
+    private fun createExoPlayer(): ExoPlayer {
+        val holder = arrayOfNulls<ExoPlayer>(1)
+        val hapticProcessor = PlaybackHapticAudioProcessor { level ->
+            // Only the active session player should drive fallback vibration.
+            val exo = holder[0]
+            if (::player.isInitialized && exo != null && player === exo) {
+                haptics.onAudioLevel(level)
+            }
+        }
+        val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(hapticProcessor))
+                    .build()
+            }
+        }.setEnableAudioTrackPlaybackParams(true)
+
+        val exo = ExoPlayer.Builder(this)
+            .setRenderersFactory(renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
             // DefaultLoadControl waits for ~50 s of audio before starting and
             // ~5 s after a stall. On weak mobile data that reads as endless
@@ -330,6 +353,9 @@ class PlaybackService : MediaSessionService() {
                 setHandleAudioBecomingNoisy(true)
                 addListener(playerListener(this))
             }
+        holder[0] = exo
+        return exo
+    }
 
     /**
      * Listener events from the inactive spare player must never cancel the
@@ -384,7 +410,9 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (!isActive() || !isPlaying) return
+            if (!isActive()) return
+            haptics.setPlaying(isPlaying)
+            if (!isPlaying) return
             cancelBufferingWatchdogs()
             lastStallMediaId = null
             stallRecoveryCount = 0
@@ -1152,7 +1180,7 @@ class PlaybackService : MediaSessionService() {
             //    song (paused, muted) so its audio buffers into the shared cache;
             // 3) ~6 s before the current song ends, start the second player
             //    and cross-fade both volumes. The current song keeps playing
-            //    all the way to its natural end — never cut or skipped.
+            //    all the way to its natural end â€” never cut or skipped.
             var earlyPrefetchDone = false
             var windowPrefetchDone = false
             while (isActive) {
@@ -1513,7 +1541,7 @@ class PlaybackService : MediaSessionService() {
 
         val errorMetadata = MediaMetadata.Builder()
             .setTitle(old.title ?: "SoftyFy")
-            .setArtist("Stream unavailable — tap play to retry")
+            .setArtist("Stream unavailable â€” tap play to retry")
             .setAlbumTitle(old.albumTitle)
             .setArtworkUri(old.artworkUri)
             .build()
@@ -1529,3 +1557,4 @@ class PlaybackService : MediaSessionService() {
         pauseWithFocusAbandon()
     }
 }
+
