@@ -6,7 +6,9 @@ package com.softyfy.app.player
  * /get-stream call for pre-resolved next tracks and immediate retries.
  */
 class StreamUrlCache(
-    private val ttlMs: Long = 45_000L,
+    // googlevideo signed URLs last ~6 hours; keep them long enough for a full
+    // song + manual skips, but refresh before they actually expire.
+    private val ttlMs: Long = 30 * 60_000L,
 ) {
     private data class Entry(val url: String, val expiresAtMs: Long)
 

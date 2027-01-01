@@ -548,27 +548,31 @@ fun NowPlayingScreen(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                 )
-                if (hapticsSupported) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SoftyFyColors.SurfaceAlt)
-                            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Music Haptics", color = SoftyFyColors.Fg, fontSize = 13.sp)
-                            Text("Vibration follows the music", color = SoftyFyColors.Muted, fontSize = 10.sp)
-                        }
-                        Switch(
-                            checked = hapticsEnabled.value,
-                            onCheckedChange = { enabled ->
-                                hapticsEnabled.value = enabled
-                                scope.launch { prefs.setMusicHapticsEnabled(enabled) }
-                            },
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SoftyFyColors.SurfaceAlt)
+                        .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Music Haptics", color = SoftyFyColors.Fg, fontSize = 13.sp)
+                        Text(
+                            if (hapticsSupported) "Vibration follows the music"
+                            else "Audio-coupled haptics unavailable on this device",
+                            color = SoftyFyColors.Muted,
+                            fontSize = 10.sp,
                         )
                     }
+                    Switch(
+                        checked = hapticsEnabled.value && hapticsSupported,
+                        enabled = hapticsSupported,
+                        onCheckedChange = { enabled ->
+                            hapticsEnabled.value = enabled
+                            scope.launch { prefs.setMusicHapticsEnabled(enabled) }
+                        },
+                    )
                 }
                 Row(
                     modifier = Modifier

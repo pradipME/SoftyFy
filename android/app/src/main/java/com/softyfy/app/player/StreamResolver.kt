@@ -19,28 +19,31 @@ class StreamResolver(
     private val preferLowProvider: () -> Boolean = { false },
 ) {
     private val inFlight = ConcurrentHashMap<String, Any>()
-    private val activeFetches = AtomicInteger(0)
+    private val activeFetches = ConcurrentHashMap<String, AtomicInteger>()
 
-    /** True while a /get-stream extraction is running; watchdogs must not restart it. */
-    val isResolving: Boolean get() = activeFetches.get() > 0
+    /** True while a /get-stream extraction is running for this video. */
+    fun isResolving(videoId: String): Boolean = (activeFetches[videoId]?.get() ?: 0) > 0
 
     fun resolvedUrl(videoId: String, preferLowOverride: Boolean? = null): String {
         val preferLow = preferLowOverride ?: preferLowProvider()
         val cacheKey = cache.key(videoId, preferLow)
         cache.get(cacheKey)?.let { return it }
 
-        val gate = inFlight.computeIfAbsent(cacheKey) { Any() }
+        val gate = inFlight.computeIfAbsent(videoId) { Any() }
         return synchronized(gate) {
             cache.get(cacheKey)?.let { return@synchronized it }
+            val counter = activeFetches.computeIfAbsent(videoId) { AtomicInteger(0) }
+            counter.incrementAndGet()
             try {
-                activeFetches.incrementAndGet()
                 val variants = fetchWithRetry(videoId)
-                val url = if (preferLow) variants.low else variants.high
-                cache.put(cacheKey, url)
-                url
+                // Cache both variants from the same backend response so AUTO
+                // fallback never triggers a second /get-stream extraction.
+                cache.put(cache.key(videoId, false), variants.high)
+                cache.put(cache.key(videoId, true), variants.low)
+                if (preferLow) variants.low else variants.high
             } finally {
-                activeFetches.decrementAndGet()
-                inFlight.remove(cacheKey, gate)
+                if (counter.decrementAndGet() <= 0) activeFetches.remove(videoId, counter)
+                inFlight.remove(videoId, gate)
             }
         }
     }
