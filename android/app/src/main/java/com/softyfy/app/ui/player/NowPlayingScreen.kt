@@ -80,7 +80,8 @@ fun NowPlayingScreen(
     val scope = rememberCoroutineScope()
     val quality = remember { mutableStateOf(StreamingQuality.AUTO) }
     val hapticsEnabled = remember { mutableStateOf(false) }
-    val hapticsSupported = remember { HapticsController.isSupported() }
+    val hapticsMode = remember { HapticsController.mode(context) }
+    val hapticsSupported = hapticsMode != com.softyfy.app.player.HapticsPolicy.Mode.UNSUPPORTED
     val showOptions = remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val collapseThresholdPx = with(density) { 90.dp.toPx() }
@@ -559,8 +560,11 @@ fun NowPlayingScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Music Haptics", color = SoftyFyColors.Fg, fontSize = 13.sp)
                         Text(
-                            if (hapticsSupported) "Vibration follows the music"
-                            else "Audio-coupled haptics unavailable on this device",
+                            when (hapticsMode) {
+                                com.softyfy.app.player.HapticsPolicy.Mode.AUDIO_COUPLED -> "Vibration follows the music"
+                                com.softyfy.app.player.HapticsPolicy.Mode.AUDIO_REACTIVE_FALLBACK -> "Audio-reactive vibration (device has no audio-coupled haptics)"
+                                com.softyfy.app.player.HapticsPolicy.Mode.UNSUPPORTED -> "Haptics unavailable on this device"
+                            },
                             color = SoftyFyColors.Muted,
                             fontSize = 10.sp,
                         )
